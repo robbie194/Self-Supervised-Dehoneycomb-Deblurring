@@ -92,19 +92,26 @@ def plot_image_grid(images_np, nrow =8, factor=1, interpolation='lanczos'):
 def load(path):
     """Load PIL image."""
     img = Image.open(path)
-
-
-
     return img
 
-def get_image(path, imsize=-1):
-    """Load an image and resize to a cpecific size. 
+def get_image_old(path, imsize=-1):
+    """Load an image and resize to a cpecific size.
 
-    Args: 
+    Args:
         path: path to image
-        imsize: tuple or scalar with dimensions; -1 for `no resize`
+        imsize: tuple or scalar with dimensions; -1 for no resize
     """
     img = load(path)
+    # 获取图像模式
+    mode = img.mode
+    print("tyf img.mode", mode)
+    if mode != "L":
+        print(f"图像 {path} 是3通道的，PIL转换为单通道灰度图像")
+        # 转换为灰度图像
+        img = img.convert('L')
+        # channels = img.split()
+        # # 取其中一个通道，这里取第一个通道，如 R 通道
+        # img = channels[0]
 
     if isinstance(imsize, int):
         imsize = (imsize, imsize)
@@ -119,7 +126,37 @@ def get_image(path, imsize=-1):
 
     return img, img_np
 
+def get_image(path, resize_longest_side=-1):
+    """Load an image and resize to a specific size or scale longest side.
 
+    Args:
+        path: path to image
+        imsize: tuple or scalar with dimensions; -1 for `no resize`
+        resize_longest_side: scalar; resize the longest side to this value (maintaining aspect ratio)
+    """
+    img = Image.open(path)
+    # 获取图像模式
+    mode = img.mode
+    print("tyf img.mode", mode)
+    if mode != "L":
+        print(f"图像 {path} 是3通道的，PIL转换为单通道灰度图像")
+        # 转换为灰度图像
+        img = img.convert('L')
+        # channels = img.split()
+        # # 取其中一个通道，这里取第一个通道，如 R 通道
+        # img = channels[0]
+
+    if resize_longest_side != -1:
+        # 等比例缩放最长边到指定大小
+        w, h = img.size
+        scale = resize_longest_side / max(w, h)
+        new_w = int(w * scale)
+        new_h = int(h * scale)
+        img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+
+    img_np = pil_to_np(img)
+
+    return img, img_np
 
 def fill_noise(x, noise_type):
     """Fills tensor `x` with noise of type `noise_type`."""
