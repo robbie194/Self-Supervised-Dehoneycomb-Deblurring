@@ -20,7 +20,8 @@ from loss.TVLoss import TVLoss
 
 """
 2025.12.27
-Designed by AI - no use
+V1: Designed by AI
+V2: change
 """
 
 class PhysicsPSF(nn.Module):

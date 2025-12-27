@@ -1,99 +1,67 @@
-## [Neural Blind Deconvolution Using Deep Priors](https://www.researchgate.net/publication/335013294_Neural_Blind_Deconvolution_Using_Deep_Priors) 
-[[pdf](https://www.researchgate.net/publication/335013294_Neural_Blind_Deconvolution_Using_Deep_Priors)] [[supp](https://csdwren.github.io/papers/SelfDeblur_supp.pdf)]
+# SelfDeblurUpdateGaussian
 
+Uncalibrated fiber image recovery: **simultaneous deblurring + de‑honeycomb** from a single input, without external calibration targets.  
+The core model uses a physical S/R forward model on the fiber lattice plus a DIP‑style image prior, optimized end‑to‑end.
 
-### Introduction
-Blind deconvolution is a classical yet challenging low-level vision problem with many real-world applications.
-Traditional maximum a posterior (MAP) based methods rely heavily on fixed and handcrafted priors that certainly are insufficient in characterizing clean images and blur kernels, and usually adopt specially designed alternating minimization to avoid trivial solution.
-In contrast, existing deep motion deblurring networks learn from massive training images the mapping to clean image or blur kernel, but are limited in handling various complex and large size blur kernels.
-Motivated by deep image prior (DIP) [1], we in this paper present two generative networks for respectively modeling the deep priors of clean image and blur kernel, and propose an unconstrained neural optimization solution to blind deconvolution (SelfDeblur).
-Experimental results show that our SelfDeblur can achieve notable quantitative gains as well as more visually plausible deblurring results in comparison to state-of-the-art blind deconvolution methods on benchmark datasets and real-world blurry images.
+## Goals
+- Remove honeycomb artifacts from multi‑core fiber images.
+- Recover a sharp, clean image (deblur) **without calibration**.
+- Estimate lattice, core footprint, and blur jointly from the input.
 
+## Repository Highlights
+- `SR_model.py`: lattice detection, template `g` estimation, S/R model, diagnostics/visualizations.
+- `SR_DIP_joint_V2.py`: joint **deblur + de‑honeycomb** reconstruction (core S/R + DIP).
+- `selfdeblur_tyf_V7.py`: baseline DIP deblurring with physics‑guided kernel.
+- `datasets/fibre/`: fiber inputs; `results/`: outputs and diagnostics.
 
-## Prerequisites
-- Python 3.6, PyTorch >= 0.4 
-- Requirements: opencv-python, tqdm
-- Platforms: Ubuntu 16.04, TITAN V, cuda-10.0 & cuDNN v-7.5
-- MATLAB for computing [evaluation metrics](statistic/)
-
-
-## Datasets
-
-SelfDeblur is evaluated on datasets of Levin et al. [2] and Lai et al. [3]. 
-Please download the testing datasets from [BaiduYun](https://pan.baidu.com/s/1FRqEzhkfs0ZIy0TuZm7Cnw)
-or [OneDrive](https://1drv.ms/u/s!An-BNLJWOClliGSEa6QY9TVedqJH?e=8vSWld), 
-and place the unzipped folders into `./datasets/`.
-
-
-## Getting Started
-
-### 1. Run SelfDeblur
-
-
--(1) SelfDeblur on Levin dataset. The code has been improved, and usually can achieve better retults than those reported in the paper.
+## Setup
+Python 3.8+ with PyTorch, OpenCV, NumPy, tqdm.
 ```bash
-python selfdeblur_levin.py 
+pip install torch torchvision opencv-python numpy tqdm pillow matplotlib scikit-image
 ```
 
--(2) SelfDeblur on Lai dataset, where blurry images have firstly been converted to their Y channel. Several images may converge to "black" deblurring images, but their estimated blur kernels are good. I will check why this happened. In these cases, you need to run `selfdeblur_nonblind.py` to generate final deblurring images.
+## Quick Start
+### 1) Lattice + template estimation (diagnostics)
+Reads the same data format as SR_model:
 ```bash
-python selfdeblur_lai.py 
-python selfdeblur_nonblind.py --data_path path_to_blurry --save_path path_to_estimated_kernel # Optional nonblind SelfDeblur. Given kernel estimated by Gk, only update Gx.
+python SR_model.py --data_path datasets/fibre/ --image 00000000_350000.bmp --outdir results/fibre_SRout
 ```
+Outputs include:
+- `points_overlay.png`, `points_canvas.png`: detected lattice points
+- `g.png`: estimated single‑core footprint
+- `c_obs_map.png`: per‑core sampling visualization
 
--(3) Handle color images in YCbCr space. 2500 iterations are adopted. If you need better texture details, more iterations will help. 
+### 2) Joint reconstruction (deblur + de‑honeycomb)
 ```bash
-python selfdeblur_ycbcr.py # Deblur several color images in `./datasets/real/`.
+python SR_DIP_joint_V2.py \
+  --data_path datasets/fibre/ \
+  --image 00000000_350000.bmp \
+  --outdir results/fibre_joint \
+  --kernel_size 31 31 \
+  --num_iter 1500 \
+  --save_frequency 100
 ```
+Key outputs:
+- `x_*.png`: reconstructed clean image
+- `y_hat_*.png`: re‑rendered honeycomb image
+- `k_*.png`: estimated blur kernel
 
-_*In current SelfDeblur code, TV regularization has been removed. The improved code is more robust to blur kernel estimation. But for some images with high level noises and non-uniform blurry images, the deblurring results may suffer from ringing effects due to our uniform convolution-based loss function. In this case, adding TV regularization to SelfDeblur loss function or running another nonblind deblur method may be a choice._
+## Model Summary
+Forward model:
+1. **Blur**: `b = k ⊗ x`
+2. **Sampling**: per‑core scalar `c_m = <b, φ_m>` (local kernel around core)
+3. **Rendering**: `ŷ(u) = Σ a_m g(u − p_m) c_m + o`
+   - `p_m`: fixed lattice centers
+   - `g`: core footprint (estimated once from the image)
+   - `a_m`: optional per‑core gains (can be added with smoothing)
+   - `o`: low‑frequency background term
 
+Optimization is zero‑shot: DIP image prior + kernel parameters are optimized directly on the input.
 
--(4) Reproduce results reported in the paper. The codes for reproducing results require Pytorch 1.0.0 to load the models. Higher versions may work well, but I do not test. Pytorch 0.4 fails to load these trained models. 
+## Notes
+- Use `SR_model.py` to validate lattice detection and `g` quality before joint optimization.
+- If `g.png` has bright borders, check `estimate_g_template` settings and patch scale.
+- Large datasets/results are present in this repo; consider `.gitignore` if you want a lightweight fork.
 
-As for Levin dataset, one should download the SelfDeblur models from [BaiduYun](https://pan.baidu.com/s/1u0TZqmmHEzt6TX6Te75VRA) (`levin/SelfDeblur.zip`), and then run the following script to load trained models for reproducing the results reported in the paper. 
-We note that the deblurring images may be slightly different due to the random perturbations of input to Gx, while generated blur kernels keep same.  
-```bash
-python selfdeblur_levin_reproduce.py # Reproduce results in the paper. 
-```
-
-As for Lai dataset, one should download the SelfDeblur models from [BaiduYun](https://pan.baidu.com/s/1I42WVCLz2SwPjJD7nydJvg) (`lai/SelfDeblur_models.zip`), and then run the following script to load trained models for reproducing the results reported in the paper. 
-We note that the deblurring images may be slightly different due to the random perturbations of input to Gx, while generated blur kernels keep same. 
-```bash
-python selfdeblur_lai_reproduce.py # Reproduce results in the paper. 
-```
-
-_*Actually, the trained SelfDeblur models can be regarded as an optimization solution to a given blurry image, and cannot be generalized to other blurry images. So these trained models can only be used to reproduce the results.I suggest to re-run scripts in (1) and (2) to see the performance of SelfDeblur on Levin and Lai datasets. Since I have updated the code, the results on Levin dataset are usually better than the paper, and the results on Lai dataset are also comparable._
-
-
-
-All the deblurring results are also available. Please read [results/levin/readme.docx](/results/levin/readme.docx) and [results/lai/readme.docx](results/lai/readme.docx) for the details. 
-You can place the downloaded results into `./results/`, and directly compute all the [evaluation metrics](statistic/) in this paper.  
-
-### 2. Evaluation metrics
-
-We provide the MATLAB scripts to compute the average PSNR and SSIM values reported in the paper.
- 
-
-```Matlab
- cd ./statistic
- run statistic_levin.m 
- run statistic_lai.m 
-```
-
-
-SelfDeblur succeeds in simultaneously estimating blur kernel and generating clean image with finer texture details. 
-<img src="results/demo/levin.png" width="800px"/>
-<img src="results/demo/lai.jpg" width="800px"/> 
-
-
-## References
-[1] D. Ulyanov, A. Vedaldi, and V. Lempitsky. Deep image prior. In IEEE CVPR 2018. 
-
-[2] A. Levin, Y. Weiss, F. Durand, and W. T. Freeman. Understanding and evaluating blind deconvolution algorithms. In IEEE CVPR 2009. 
-
-[3] W.-S. Lai, J.-B. Huang, Z. Hu, N. Ahuja, and M.-H. Yang. A comparative study for single image blind deblurring. In IEEE CVPR 2016.
-
-
-
-
+## Citation / Reference
+This codebase builds on the SelfDeblur (Deep Image Prior for blind deconvolution) idea and extends it with a fiber S/R forward model for uncalibrated recovery.

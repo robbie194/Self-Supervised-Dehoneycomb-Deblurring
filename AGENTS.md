@@ -36,3 +36,6 @@
 ## Debug & Logging
 - Enable FFT mode in `SR_model.py` to save `fft_mag_peaks.png` and `core_points_xy.npy`.
 - For difficult cases, rerun with `--detect_mode spatial` as fallback and compare overlays.
+
+## Workflow
+- After each successful run, execute: `git status`, then commit and push the current changes.
