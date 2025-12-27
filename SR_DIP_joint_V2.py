@@ -108,7 +108,7 @@ def scatter_impulse(values: torch.Tensor, points_xy: torch.Tensor, shape_hw: Tup
 def main():
     parser = argparse.ArgumentParser(description='Joint deblur + de-honeycomb (SR + DIP)')
     parser.add_argument('--data_path', type=str, default='datasets/fibre/', help='folder of input image (same as SR_model)')
-    parser.add_argument('--image', type=str, default='Image_20251130053749926_crop_1.bmp', help='image filename (same as SR_model)')
+    parser.add_argument('--image', type=str, default='Image_20251130053749926_crop_1.png', help='image filename (same as SR_model)')
     parser.add_argument('--outdir', type=str, default='results/fibre_joint', help='output directory')
     parser.add_argument('--num_iter', type=int, default=1500)
     parser.add_argument('--kernel_size', type=int, nargs=2, default=[31, 31])
@@ -116,8 +116,17 @@ def main():
     parser.add_argument('--save_frequency', type=int, default=200)
     parser.add_argument('--mu_phys', type=float, default=2.0)
     parser.add_argument('--tv_weight', type=float, default=1e-6)
-    args = parser.parse_args()
 
+    # Detection mode and FFT params
+    parser.add_argument("--detect_mode", type=str, default="fft", choices=["fft", "spatial"],
+                        help="Use frequency-domain lattice detection (fft) or local-spatial peaks (spatial)")
+    parser.add_argument("--fft_topk", type=int, default=12, help="Top-K FFT peaks to consider")
+    parser.add_argument("--fft_minrad_frac", type=float, default=0.05, help="Min radius fraction for FFT annulus mask")
+    parser.add_argument("--fft_maxrad_frac", type=float, default=0.45, help="Max radius fraction for FFT annulus mask")
+    parser.add_argument("--fft_peak_sep", type=int, default=8, help="Minimum pixel separation between FFT peaks")
+    parser.add_argument("--offset_steps", type=int, default=20, help="Grid search steps for lattice offset optimization")
+
+    args = parser.parse_args()
     os.makedirs(args.outdir, exist_ok=True)
 
     # 1) Load and preprocess
@@ -125,6 +134,104 @@ def main():
     img_gray = SR.read_gray(args.data_path + args.image)
     y = SR.preprocess(img_gray)  # [0,1]
     H, W = y.shape
+    print("H, W", H, W)
+    cv2.imwrite(os.path.join(args.outdir, "y.png"), to_uint8(y))
+
+
+    # 2) Detect core
+    debug = {}
+    points_xy = None
+    pitch = None
+    angle = None
+    if args.detect_mode == "fft":
+        # FFT estimate pitch and angle
+        pitch_fft, angle_fft, fft_mag, peak_coords = SR.fft_estimate_pitch_angle(
+            y,
+            top_k=args.fft_topk,
+            min_rad_frac=args.fft_minrad_frac,
+            max_rad_frac=args.fft_maxrad_frac,
+            peak_sep=args.fft_peak_sep,
+        )
+        debug["pitch_fft"] = None if pitch_fft is None else float(pitch_fft)
+        debug["angle_deg"] = None if angle_fft is None else float(np.degrees(angle_fft))
+        debug["num_fft_peaks"] = int(len(peak_coords))
+
+        # Save FFT magnitude (log scaled)
+        mag = np.log1p(np.abs(fft_mag)).astype(np.float32)
+        mag = mag / (mag.max() + 1e-8)
+        cv2.imwrite(os.path.join(args.outdir, "fft_mag.png"), to_uint8(mag))
+
+        # Mark peaks on FFT image for inspection
+        fft_bgr = cv2.cvtColor(to_uint8(mag), cv2.COLOR_GRAY2BGR)
+        for (py, px) in peak_coords:
+            cv2.circle(fft_bgr, (int(px), int(py)), 4, (0, 0, 255), 1)
+        cv2.imwrite(os.path.join(args.outdir, "fft_mag_peaks.png"), fft_bgr)
+
+        if (pitch_fft is not None):
+            pitch = float(pitch_fft)
+            # Use DoG response for offset + angle optimization
+            resp = SR.dog_bandpass(y, sigma1=1.2, sigma2=4.0)
+            resp = (resp - resp.min())
+            resp = resp / (resp.max() + 1e-8)
+            cv2.imwrite(os.path.join(args.outdir, "response.png"), to_uint8(resp))
+
+            # If no reliable angle from FFT, search it in [0, 60°)
+            if angle_fft is None:
+                print("Warnning... angle_fft is None !!!")
+            else:
+                angle = float(angle_fft)
+
+                # 在一堆候选“晶格平移偏移 (ox, oy)”里做网格搜索，
+                # 找出那个能让“六角晶格点”落在 resp 响应图高值区域最多的偏移。
+                ox, oy = SR.optimize_lattice_offset(resp, pitch, angle, steps=int(args.offset_steps))
+            debug["offset_x"] = float(ox)
+            debug["offset_y"] = float(oy)
+            lattice_xy = SR.generate_hex_points((H, W), pitch, angle, (ox, oy))
+
+            # Build a robust score map to guide local search
+            # Use enhanced map similar to spatial_advanced
+            resp_dog = dog_bandpass(y, sigma1=1.2, sigma2=4.0)
+            resp_dog = np.clip(resp_dog, 0.0, None)
+            th = _local_tophat(y, radius=max(3, int(0.2 * pitch)))
+            enh = normalize01(0.7 * resp_dog + 0.3 * th)
+            # Matched filter near expected core radius; fuse blob+ring responses
+            rad = max(2.0, float(0.25 * pitch))
+            score_blob = _matched_filter_multiscale(enh, [0.7 * rad, 1.0 * rad, 1.3 * rad])
+            # ring filter helps when cores appear as donuts due to defocus
+            ksize = int(2 * np.ceil(3 * 1.2 * rad) + 1)
+            ring = _ring_kernel(ksize, sigma_inner=0.6 * rad, sigma_outer=1.2 * rad)
+            score_ring = cv2.filter2D(enh, -1, ring, borderType=cv2.BORDER_REPLICATE).astype(np.float32)
+            # Normalize and fuse
+            sb = normalize01(np.clip(_local_norm(score_blob, k=31), 0.0, None))
+            sr = normalize01(np.clip(_local_norm(score_ring, k=31), 0.0, None))
+            score = normalize01(0.9 * sb + 0.1 * sr)  # 0.7, 0.3 Image_20251130043828722_crop_1.png
+
+            cv2.imwrite(os.path.join(args.outdir, "fft_guided_score.png"), to_uint8(score))
+
+            # Guided refinement: ensure one point per lattice site
+            search_r = 0.5 * pitch
+            points_xy, peak_vals = guided_refine_points(score, lattice_xy, search_radius=search_r, exclude_border=2, orig=y)
+
+            # De-duplicate overly dense local clusters (e.g., split peaks)
+            min_sep = 0.5 * pitch
+            points_xy, peak_vals, keep_idx = deduplicate_close_points(points_xy, peak_vals, min_sep=min_sep)
+
+            # Score-driven additions: rescue strong peaks far from lattice predictions
+            add_xy, add_vals = select_strong_score_peaks(
+                score, points_xy, pitch,
+                quantile=0.9975, sep_frac=0.45, max_frac=0.12
+            )
+            if add_xy.shape[0] > 0:
+                points_xy = np.concatenate([points_xy, add_xy], axis=0)
+                peak_vals = np.concatenate([peak_vals, add_vals], axis=0)
+                points_xy, peak_vals, _ = deduplicate_close_points(points_xy, peak_vals, min_sep=min_sep)
+
+            debug["dedup_min_sep"] = float(min_sep)
+            debug["dedup_kept"] = int(points_xy.shape[0])
+            debug["guided_search_radius"] = float(search_r)
+            debug["guided_min_max"] = [float(peak_vals.min()) if peak_vals.size else 0.0,
+                                       float(peak_vals.max()) if peak_vals.size else 0.0]
+
 
     # 2) Detect lattice + estimate template g
     det = SR.run_core_detection(img_gray)

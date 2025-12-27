@@ -40,6 +40,7 @@ def read_gray(path: str) -> np.ndarray:
     return img.astype(np.float32)
 
 
+
 def preprocess(img: np.ndarray) -> np.ndarray:
     """
     Mild preprocessing:
@@ -1359,31 +1360,10 @@ def build_core_mask(points_xy: np.ndarray,
 # Main
 # -----------------------------
 
-
-def main():
-    parser = argparse.ArgumentParser(description="Sanity check for S/R model on fiber honeycomb image.")
-    parser.add_argument('--data_path', type=str, default="datasets/fibre/", help='path to blurry image')
-    parser.add_argument("--image", type=str, default="Image_20251130053749926_crop_1.png", help="Path to honeycomb raw image (grayscale or RGB).")
-    parser.add_argument("--outdir", default="results/fibre_SRout", help="Output directory.")
-    parser.add_argument("--patch_scale", type=float, default=0.7, help="Patch radius scale relative to pitch.")
-    parser.add_argument("--no_radial", action="store_true", help="Disable radial symmetrization of g.")
-    parser.add_argument("--use_mean", action="store_true", help="Use mean instead of median when estimating g.")
-    # Detection mode and FFT params
-    parser.add_argument("--detect_mode", type=str, default="fft", choices=["fft", "spatial"],
-                        help="Use frequency-domain lattice detection (fft) or local-spatial peaks (spatial)")
-    parser.add_argument("--fft_topk", type=int, default=12, help="Top-K FFT peaks to consider")
-    parser.add_argument("--fft_minrad_frac", type=float, default=0.05, help="Min radius fraction for FFT annulus mask")
-    parser.add_argument("--fft_maxrad_frac", type=float, default=0.45, help="Max radius fraction for FFT annulus mask")
-    parser.add_argument("--fft_peak_sep", type=int, default=8, help="Minimum pixel separation between FFT peaks")
-    parser.add_argument("--offset_steps", type=int, default=20, help="Grid search steps for lattice offset optimization")
-    args = parser.parse_args()
-
-    ensure_dir(args.outdir)
-
-    img_gray = read_gray(args.data_path+args.image)
+def detect_points_xy(args: argparse.Namespace,
+                     img_gray: np.ndarray) -> Tuple[np.ndarray, np.ndarray, float, Optional[float], dict]:
+    """Run lattice detection and return (y, points_xy, pitch, angle, debug)."""
     H, W = img_gray.shape
-    print("H, W", H, W)
-
     # Preprocess for FFT and response
     y = preprocess(img_gray)
     cv2.imwrite(os.path.join(args.outdir, "y.png"), to_uint8(y))
@@ -1427,11 +1407,12 @@ def main():
 
             # If no reliable angle from FFT, search it in [0, 60°)
             if angle_fft is None:
-                angle, ox, oy = search_angle_from_resp(resp, pitch, angle_min=0.0, angle_max=np.pi/3.0,
-                                                       num=121, steps=int(max(8, args.offset_steps//2)))
+                angle, ox, oy = search_angle_from_resp(
+                    resp, pitch, angle_min=0.0, angle_max=np.pi / 3.0,
+                    num=121, steps=int(max(8, args.offset_steps // 2))
+                )
             else:
                 angle = float(angle_fft)
-
                 # 在一堆候选“晶格平移偏移 (ox, oy)”里做网格搜索，
                 # 找出那个能让“六角晶格点”落在 resp 响应图高值区域最多的偏移。
                 ox, oy = optimize_lattice_offset(resp, pitch, angle, steps=int(args.offset_steps))
@@ -1440,7 +1421,6 @@ def main():
             lattice_xy = generate_hex_points((H, W), pitch, angle, (ox, oy))
 
             # Build a robust score map to guide local search
-            # Use enhanced map similar to spatial_advanced
             resp_dog = dog_bandpass(y, sigma1=1.2, sigma2=4.0)
             resp_dog = np.clip(resp_dog, 0.0, None)
             th = _local_tophat(y, radius=max(3, int(0.2 * pitch)))
@@ -1500,6 +1480,35 @@ def main():
         angle = None
     else:
         debug["fallback_spatial"] = False
+
+    return y, points_xy, float(pitch), angle, debug
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Sanity check for S/R model on fiber honeycomb image.")
+    parser.add_argument('--data_path', type=str, default="datasets/fibre/", help='path to blurry image')
+    parser.add_argument("--image", type=str, default="Image_20251130053749926_crop_1.png", help="Path to honeycomb raw image (grayscale or RGB).")
+    parser.add_argument("--outdir", default="results/fibre_SRout", help="Output directory.")
+    parser.add_argument("--patch_scale", type=float, default=0.7, help="Patch radius scale relative to pitch.")
+    parser.add_argument("--no_radial", action="store_true", help="Disable radial symmetrization of g.")
+    parser.add_argument("--use_mean", action="store_true", help="Use mean instead of median when estimating g.")
+    # Detection mode and FFT params
+    parser.add_argument("--detect_mode", type=str, default="fft", choices=["fft", "spatial"],
+                        help="Use frequency-domain lattice detection (fft) or local-spatial peaks (spatial)")
+    parser.add_argument("--fft_topk", type=int, default=12, help="Top-K FFT peaks to consider")
+    parser.add_argument("--fft_minrad_frac", type=float, default=0.05, help="Min radius fraction for FFT annulus mask")
+    parser.add_argument("--fft_maxrad_frac", type=float, default=0.45, help="Max radius fraction for FFT annulus mask")
+    parser.add_argument("--fft_peak_sep", type=int, default=8, help="Minimum pixel separation between FFT peaks")
+    parser.add_argument("--offset_steps", type=int, default=20, help="Grid search steps for lattice offset optimization")
+    args = parser.parse_args()
+
+    ensure_dir(args.outdir)
+
+    img_gray = read_gray(args.data_path+args.image)
+    H, W = img_gray.shape
+    print("H, W", H, W)
+
+    y, points_xy, pitch, angle, debug = detect_points_xy(args, img_gray)
 
     # Save detection overlays
     overlay_pts = _draw_points(img_gray, points_xy, color=(0, 0, 255), r=4)
