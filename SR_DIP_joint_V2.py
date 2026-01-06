@@ -245,11 +245,13 @@ def main():
                                                    args.kernel_size[1])  # fcn includes Softmax
         k = k_free / (k_free.sum() + 1e-12)
         b = nn.functional.conv2d(out_x, k, padding=0, bias=None) # [1,1,H,W]
-        cv2.imwrite(os.path.join(args.outdir, "b.png"), to_uint8(b))
+        cv2.imwrite(os.path.join(args.outdir, "b.png"), to_uint8(np.array(b)))
         # print("b.shape", b.shape)
 
         # sampling S: convolve with phi then index at points
         b_phi = torch_same_conv2d(b, phi_t)  # [1,1,H,W]
+        cv2.imwrite(os.path.join(args.outdir, "b_phi.png"), to_uint8(np.array(b_phi)))
+
         ys = torch.clamp(pts_t[:, 1].round().long(), 0, H - 1)
         xs = torch.clamp(pts_t[:, 0].round().long(), 0, W - 1)
         c = b_phi[0, 0, ys, xs].contiguous()  # [M]
@@ -275,10 +277,14 @@ def main():
         if (step + 1) % args.save_frequency == 0 or step + 1 == args.num_iter:
 
             y_hat_np = y_hat.detach().cpu().numpy()[0, 0]
-            cv2.imwrite(os.path.join(args.outdir, f'y_hat_{1:05d}.png'), to_uint8(y_hat_np))
+            cv2.imwrite(os.path.join(args.outdir,
+                                     f'y_hat_{args.kernel_size[0]}.png'),
+                        to_uint8(y_hat_np))
 
             y_fit_np = y_fit.detach().cpu().numpy()[0, 0]
-            cv2.imwrite(os.path.join(args.outdir, f'y_fit_{1:05d}.png'), to_uint8(y_fit_np))
+            cv2.imwrite(os.path.join(args.outdir,
+                                     f'y_fit_{args.kernel_size[0]}.png'),
+                        to_uint8(y_fit_np))
 
             # x_np = out_x.detach().clamp(0, 1).cpu().numpy()[0, 0]
             # k_np = k.detach().cpu().numpy()[0, 0]
