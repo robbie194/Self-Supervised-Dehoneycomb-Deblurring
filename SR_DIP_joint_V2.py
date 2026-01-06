@@ -133,7 +133,8 @@ def main():
 
     torch.backends.cudnn.enabled = True
     torch.backends.cudnn.benchmark = True
-    dtype = torch.cuda.FloatTensor
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    dtype = torch.cuda.FloatTensor if device == 'cuda' else torch.FloatTensor
 
     os.makedirs(args.outdir, exist_ok=True)
 
@@ -174,7 +175,6 @@ def main():
     phi_np = build_phi_from_g(g_np, frac=0.25)
 
     # 4) Build torch tensors
-    device = 'cuda' if torch.cuda.is_available() else 'cpu'
     y_t = torch.from_numpy(y).to(device=device, dtype=torch.float32)[None, None, :, :]
     g_t = torch.from_numpy(g_np).to(device=device, dtype=torch.float32)[None, None, :, :]
     phi_t = torch.from_numpy(phi_np).to(device=device, dtype=torch.float32)[None, None, :, :]
@@ -235,7 +235,6 @@ def main():
         net_input = net_input_saved + reg_noise_std * torch.zeros(net_input_saved.shape).type_as(
             net_input_saved.data).normal_()
 
-        scheduler.step(step)
         optimizer.zero_grad()
 
         # image and kernels
@@ -245,12 +244,12 @@ def main():
                                                    args.kernel_size[1])  # fcn includes Softmax
         k = k_free / (k_free.sum() + 1e-12)
         b = nn.functional.conv2d(out_x, k, padding=0, bias=None) # [1,1,H,W]
-        cv2.imwrite(os.path.join(args.outdir, "b.png"), to_uint8(np.array(b)))
+        cv2.imwrite(os.path.join(args.outdir, "b.png"), to_uint8(torch_to_np(b).squeeze()))
         # print("b.shape", b.shape)
 
         # sampling S: convolve with phi then index at points
         b_phi = torch_same_conv2d(b, phi_t)  # [1,1,H,W]
-        cv2.imwrite(os.path.join(args.outdir, "b_phi.png"), to_uint8(np.array(b_phi)))
+        cv2.imwrite(os.path.join(args.outdir, "b_phi.png"), to_uint8(torch_to_np(b_phi).squeeze()))
 
         ys = torch.clamp(pts_t[:, 1].round().long(), 0, H - 1)
         xs = torch.clamp(pts_t[:, 0].round().long(), 0, W - 1)
@@ -272,6 +271,7 @@ def main():
 
         loss.backward()
         optimizer.step()
+        scheduler.step()
 
         # just for save
         if (step + 1) % args.save_frequency == 0 or step + 1 == args.num_iter:
