@@ -81,7 +81,7 @@ parser.add_argument('--num_iter', type=int, default=4000, help='number of epochs
 parser.add_argument('--img_size', type=int, default=[256, 256], help='size of each image dimension')
 parser.add_argument('--kernel_size', type=int, default=[31, 31], help='size of blur kernel [height, width]')
 parser.add_argument('--data_path', type=str, default="datasets/fibre/", help='path to blurry image')
-parser.add_argument('--data_name', type=str, default="Image_20251130053749926_crop_1.bmp", help='data_name to blurry image')
+parser.add_argument('--data_name', type=str, default="Image_20251130053749926_crop_1.png", help='data_name to blurry image')
 parser.add_argument('--save_path', type=str, default="results/fibre/", help='path to save results')
 parser.add_argument('--new_size', type=int, default=200, help='new_size long side rescale')
 parser.add_argument('--save_frequency', type=int, default=100, help='lfrequency to save results')
@@ -201,9 +201,9 @@ for step in tqdm(range(num_iter)):
     beta = 0
     k_mix = (1.0 - beta) * k_free + beta * k_phys
     k_mix = k_mix / (k_mix.sum() + 1e-12)
-
+    print("out_x.shape",out_x.shape)
     out_y = nn.functional.conv2d(out_x, k_mix, padding=0, bias=None)
-
+    print("out_y.shape", out_y.shape)
     # losses: data + TV + physics consistency
     total_loss = mse(out_y, y) + tv_loss(out_x)
     if opt.mu_phys > 0:

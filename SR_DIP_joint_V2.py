@@ -7,6 +7,8 @@ import cv2
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from skimage.io import imsave
+from PIL import Image
 
 from tqdm import tqdm
 from torch.optim.lr_scheduler import MultiStepLR
@@ -114,8 +116,8 @@ def main():
     parser.add_argument('--num_iter', type=int, default=1500)
     parser.add_argument('--kernel_size', type=int, nargs=2, default=[31, 31])
     parser.add_argument('--patch_scale', type=float, default=0.7, help='template g patch scale')
-    parser.add_argument('--save_frequency', type=int, default=200)
-    parser.add_argument('--mu_phys', type=float, default=2.0)
+    parser.add_argument('--save_frequency', type=int, default=100)
+    parser.add_argument('--mu_phys', type=float, default=0)
     parser.add_argument('--tv_weight', type=float, default=1e-6)
 
     # Detection mode and FFT params
@@ -144,7 +146,7 @@ def main():
     cv2.imwrite(os.path.join(args.outdir, "y.png"), to_uint8(y))
 
     # 2) Detect core
-    y, points_xy, pitch, angle, debug = SR.detect_points_xy(args, img_gray)
+    _, points_xy, pitch, angle, debug = SR.detect_points_xy(args, img_gray)
     # Save detection overlays
     overlay_pts = SR._draw_points(img_gray, points_xy, color=(0, 0, 255), r=4)
     cv2.imwrite(os.path.join(args.outdir, "points_overlay.png"), overlay_pts)
@@ -178,9 +180,13 @@ def main():
     phi_t = torch.from_numpy(phi_np).to(device=device, dtype=torch.float32)[None, None, :, :]
     pts_t = torch.from_numpy(points_xy).to(device=device, dtype=torch.float32)
 
+
+
+
     # DIP image generator
     input_depth = 8
-    net_input = get_noise(input_depth, 'noise', (H, W)).to(device)
+    padh, padw = args.kernel_size[0] - 1, args.kernel_size[1] - 1
+    net_input = get_noise(input_depth, 'noise', (H+padh, W+padw)).to(device)
     net = skip(input_depth, 1,
                num_channels_down=[128, 128, 128, 128, 128],
                num_channels_up=[128, 128, 128, 128, 128],
@@ -222,6 +228,7 @@ def main():
     net_input_saved = net_input.detach().clone()
     net_input_kernel_saved = net_input_kernel.detach().clone()
     print("tyf net_input_saved", net_input_saved.shape)
+    print("tyf net_input_kernel_saved", net_input_kernel_saved.shape)
 
     for step in tqdm(range(args.num_iter)):
         # input regularization
@@ -231,15 +238,14 @@ def main():
         scheduler.step(step)
         optimizer.zero_grad()
 
-
         # image and kernels
-        out_x = net(net_input) # [1,1,H,W]
+        out_x = net(net_input) # [1,1,H+k-1,W+k-1]
+        # print("out_x.shape", out_x.shape)
         k_free = net_kernel(net_input_kernel).view(-1, 1, args.kernel_size[0],
                                                    args.kernel_size[1])  # fcn includes Softmax
-        k_phys = psf()
         k = k_free / (k_free.sum() + 1e-12)
-        b = nn.functional.conv2d(out_x, k, padding=0, bias=None)
-
+        b = nn.functional.conv2d(out_x, k, padding=0, bias=None) # [1,1,H,W]
+        # print("b.shape", b.shape)
 
         # sampling S: convolve with phi then index at points
         b_phi = torch_same_conv2d(b, phi_t)  # [1,1,H,W]
@@ -256,24 +262,47 @@ def main():
         y_fit = s * y_hat + o_bias
 
         # losses: data + TV + physics consistency (optional)
-        loss = mse(y_fit, y_t) + tv_loss(x)
+        loss = mse(y_fit, y_t) + tv_loss(out_x)
         if args.mu_phys > 0:
+            k_phys = psf()
             loss = loss + args.mu_phys * (k_free - k_phys).pow(2).mean()
 
         loss.backward()
         optimizer.step()
 
-        if (it + 1) % args.save_frequency == 0 or it + 1 == args.num_iter:
-            x_np = x.detach().clamp(0, 1).cpu().numpy()[0, 0]
-            y_hat_np = y_hat.detach().cpu().numpy()[0, 0]
-            k_np = k.detach().cpu().numpy()[0, 0]
+        # just for save
+        if (step + 1) % args.save_frequency == 0 or step + 1 == args.num_iter:
 
-            cv2.imwrite(os.path.join(args.outdir, f'x_{it+1:05d}.png'), to_uint8(x_np))
-            cv2.imwrite(os.path.join(args.outdir, f'y_hat_{it+1:05d}.png'), to_uint8(y_hat_np))
-            # upscale kernel for viz
-            k_v = to_uint8(k_np / (k_np.max() + 1e-12))
-            k_big = cv2.resize(k_v, (0, 0), fx=10, fy=10, interpolation=cv2.INTER_NEAREST)
-            cv2.imwrite(os.path.join(args.outdir, f'k_{it+1:05d}.png'), k_big)
+            y_hat_np = y_hat.detach().cpu().numpy()[0, 0]
+            cv2.imwrite(os.path.join(args.outdir, f'y_hat_{1:05d}.png'), to_uint8(y_hat_np))
+
+            y_fit_np = y_fit.detach().cpu().numpy()[0, 0]
+            cv2.imwrite(os.path.join(args.outdir, f'y_fit_{1:05d}.png'), to_uint8(y_fit_np))
+
+            # x_np = out_x.detach().clamp(0, 1).cpu().numpy()[0, 0]
+            # k_np = k.detach().cpu().numpy()[0, 0]
+            # cv2.imwrite(os.path.join(args.outdir, f'x_{1:05d}.png'), to_uint8(x_np))
+            # # upscale kernel for viz
+            # k_v = to_uint8(k_np / (k_np.max() + 1e-12))
+            # k_big = cv2.resize(k_v, (0, 0), fx=10, fy=10, interpolation=cv2.INTER_NEAREST)
+            # cv2.imwrite(os.path.join(args.outdir, f'k_{1:05d}.png'), k_big)
+
+            # 1) save image x (cropped back to original size)
+            out_x_np = torch_to_np(out_x).squeeze()
+            out_x_np = out_x_np[padh//2:padh//2+H, padw//2:padw//2+W]
+            out_x_np = (out_x_np - out_x_np.min()) / (out_x_np.max() - out_x_np.min() + 1e-12)
+            imsave(os.path.join(args.outdir, f'x_{args.kernel_size[0]}.png'),
+                   (out_x_np * 255).astype(np.uint8))
+
+            # 2) side-by-side origin and restored
+            imgs_8 = (y * 255).astype(np.uint8)
+            out_8 = (out_x_np * 255).astype(np.uint8)
+            if imgs_8.shape[0] != out_8.shape[0]:
+                raise ValueError("两张图片的高度不一致，无法水平拼接。")
+            gap = np.ones((imgs_8.shape[0], 10), dtype=np.uint8) * 255
+            combined = np.hstack((imgs_8, gap, out_8))
+            Image.fromarray(combined).save(os.path.join(args.outdir,
+                                                        f'compare_{args.kernel_size[0]}.png'))
 
     print(f'Done. Results saved to {args.outdir}')
 
