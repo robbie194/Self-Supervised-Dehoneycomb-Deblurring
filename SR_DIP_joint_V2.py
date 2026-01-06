@@ -245,6 +245,7 @@ def main():
                                                    args.kernel_size[1])  # fcn includes Softmax
         k = k_free / (k_free.sum() + 1e-12)
         b = nn.functional.conv2d(out_x, k, padding=0, bias=None) # [1,1,H,W]
+        cv2.imwrite(os.path.join(args.outdir, "b.png"), to_uint8(b))
         # print("b.shape", b.shape)
 
         # sampling S: convolve with phi then index at points
@@ -303,6 +304,14 @@ def main():
             combined = np.hstack((imgs_8, gap, out_8))
             Image.fromarray(combined).save(os.path.join(args.outdir,
                                                         f'compare_{args.kernel_size[0]}.png'))
+
+            # 3) save kernels (mix, free, phys) upscaled for visualization
+            k_np = torch_to_np(k).squeeze()
+            k_np = k_np / (k_np.max() + 1e-12)
+            k_np = (k_np - k_np.min()) / (k_np.max() - k_np.min() + 1e-12)
+            k_8 = (k_np * 255).astype(np.uint8)
+            imsave(os.path.join(args.outdir,
+                                f'k_{args.kernel_size[0]}.png'), k_8)
 
     print(f'Done. Results saved to {args.outdir}')
 
