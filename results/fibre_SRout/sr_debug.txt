@@ -11,6 +11,7 @@
     0.00997066032141447,
     1.0
   ],
+  "fallback_spatial": false,
   "num_points": 9389,
   "pitch_final": 14.371020909808648,
   "angle_final_deg": 7.523820493436934
