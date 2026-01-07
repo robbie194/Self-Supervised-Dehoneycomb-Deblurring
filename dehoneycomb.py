@@ -54,24 +54,6 @@ def radial_profile(mag: np.ndarray) -> np.ndarray:
     return prof.astype(np.float32)
 
 
-def radial_mean_map(mag: np.ndarray) -> np.ndarray:
-    """Return per-pixel radial mean map Pr(r) aligned to mag shape."""
-    H, W = mag.shape
-    cy, cx = H // 2, W // 2
-    yy, xx = np.ogrid[:H, :W]
-    rr = np.sqrt((yy - cy) ** 2 + (xx - cx) ** 2)
-    rb = rr.astype(np.int32)
-    prof = radial_profile(mag)
-    prof = np.pad(prof, (0, max(0, rb.max() + 1 - prof.size)), mode="edge")
-    return prof[rb].astype(np.float32)
-
-
-def whiten_spectrum(P: np.ndarray, eps: float = 1e-6) -> np.ndarray:
-    """Radial whitening to reveal angular peaks."""
-    Pr = radial_mean_map(P)
-    return (P / (Pr + eps)).astype(np.float32)
-
-
 def estimate_honeycomb_radius(mag: np.ndarray,
                               rmin_frac: float = 0.05,
                               rmax_frac: float = 0.45) -> Optional[float]:
@@ -89,10 +71,9 @@ def estimate_honeycomb_radius(mag: np.ndarray,
     return float(rmin + k)
 
 
-def build_soft_ring_mask(shape_hw: Tuple[int, int],
-                         radii: List[float],
-                         sigma: float,
-                         strength: float = 0.4) -> np.ndarray:
+def build_ring_notch_mask(shape_hw: Tuple[int, int],
+                          radii: List[float],
+                          sigma: float) -> np.ndarray:
     H, W = shape_hw
     cy, cx = H // 2, W // 2
     yy, xx = np.ogrid[:H, :W]
@@ -102,26 +83,24 @@ def build_soft_ring_mask(shape_hw: Tuple[int, int],
         if r0 is None:
             continue
         sig = max(1.0, float(sigma))
-        atten = 1.0 - float(strength) * np.exp(-0.5 * ((rr - float(r0)) / sig) ** 2)
-        atten = np.clip(atten, 0.0, 1.0)
-        notch = atten
+        notch = 1.0 - np.exp(-0.5 * ((rr - float(r0)) / sig) ** 2)
         mask *= notch
     return mask.astype(np.float32)
 
 
-def find_fft_peaks(power_map: np.ndarray,
+def find_fft_peaks(mag: np.ndarray,
                    rmin_frac: float = 0.05,
                    rmax_frac: float = 0.45,
                    topk: int = 12,
                    peak_sep: int = 8) -> List[Tuple[int, int]]:
-    H, W = power_map.shape
+    H, W = mag.shape
     cy, cx = H // 2, W // 2
     yy, xx = np.ogrid[:H, :W]
     rr = np.sqrt((yy - cy) ** 2 + (xx - cx) ** 2)
     rmin = float(rmin_frac * min(H, W))
     rmax = float(rmax_frac * min(H, W))
     mask = (rr >= rmin) & (rr <= rmax)
-    mag_f = power_map * mask
+    mag_f = mag * mask
     flat_idx = np.argsort(mag_f.ravel())[::-1]
     peaks: List[Tuple[int, int]] = []
     for idx in flat_idx:
@@ -143,8 +122,7 @@ def find_fft_peaks(power_map: np.ndarray,
 
 def build_peak_notch_mask(shape_hw: Tuple[int, int],
                           peaks_yx: List[Tuple[int, int]],
-                          sigma: float,
-                          strength: float = 0.5) -> np.ndarray:
+                          sigma: float) -> np.ndarray:
     H, W = shape_hw
     cy, cx = H // 2, W // 2
     yy, xx = np.ogrid[:H, :W]
@@ -156,8 +134,7 @@ def build_peak_notch_mask(shape_hw: Tuple[int, int],
             dy = yy - int(qy)
             dx = xx - int(qx)
             d2 = (dy * dy + dx * dx).astype(np.float32)
-            atten = 1.0 - float(strength) * np.exp(-0.5 * d2 / (sig * sig))
-            notch = np.clip(atten, 0.0, 1.0)
+            notch = 1.0 - np.exp(-0.5 * d2 / (sig * sig))
             mask *= notch
     return mask.astype(np.float32)
 
@@ -169,7 +146,7 @@ def dehoneycomb_fft(img_gray: np.ndarray,
                     peak_topk: int = 16,
                     peak_sep: int = 8,
                     peak_sigma: float = 6.0,
-                    add_harmonic: bool = True) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+                    add_harmonic: bool = True) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     x = normalize01(img_gray)
     H, W = x.shape
     # window to reduce edge leakage (raised to avoid dark borders)
@@ -178,10 +155,8 @@ def dehoneycomb_fft(img_gray: np.ndarray,
     win = 0.2 + 0.8 * (wy * wx)
     F = np.fft.fftshift(np.fft.fft2(x * win))
     mag = np.abs(F)
-    P = np.log1p(mag).astype(np.float32)
-    P_white = whiten_spectrum(P)
 
-    r0 = estimate_honeycomb_radius(P, rmin_frac=rmin_frac, rmax_frac=rmax_frac)
+    r0 = estimate_honeycomb_radius(mag, rmin_frac=rmin_frac, rmax_frac=rmax_frac)
     if r0 is None:
         return x, mag, np.ones_like(x, dtype=np.float32)
 
@@ -190,10 +165,10 @@ def dehoneycomb_fft(img_gray: np.ndarray,
     if add_harmonic and (2.0 * r0) < (rmax_frac * min(H, W)):
         radii.append(2.0 * r0)
 
-    ring_mask = build_soft_ring_mask((H, W), radii=radii, sigma=sigma, strength=0.4)
-    peaks = find_fft_peaks(P_white, rmin_frac=rmin_frac, rmax_frac=rmax_frac,
+    ring_mask = build_ring_notch_mask((H, W), radii=radii, sigma=sigma)
+    peaks = find_fft_peaks(mag, rmin_frac=rmin_frac, rmax_frac=rmax_frac,
                            topk=peak_topk, peak_sep=peak_sep)
-    peak_mask = build_peak_notch_mask((H, W), peaks_yx=peaks, sigma=peak_sigma, strength=0.5)
+    peak_mask = build_peak_notch_mask((H, W), peaks_yx=peaks, sigma=peak_sigma)
     mask = ring_mask * peak_mask
     Ff = F * mask
     x_f = np.fft.ifft2(np.fft.ifftshift(Ff))
@@ -205,7 +180,7 @@ def dehoneycomb_fft(img_gray: np.ndarray,
     flat = cv2.GaussianBlur(out, (0, 0), sigmaX=sigma_flat, sigmaY=sigma_flat)
     out = out / (flat + 1e-6)
     out = normalize01(out)
-    return out, mag, mask, P_white
+    return out, mag, mask
 
 
 def main() -> None:
@@ -226,7 +201,7 @@ def main() -> None:
     ensure_dir(args.outdir)
 
     img_gray = read_gray(args.data_path + args.image)
-    out, mag, mask, P_white = dehoneycomb_fft(
+    out, mag, mask = dehoneycomb_fft(
         img_gray,
         rmin_frac=args.rmin_frac,
         rmax_frac=args.rmax_frac,
@@ -239,7 +214,6 @@ def main() -> None:
 
     cv2.imwrite(os.path.join(args.outdir, 'input.png'), to_uint8(img_gray))
     cv2.imwrite(os.path.join(args.outdir, 'fft_mag.png'), to_uint8(np.log1p(mag)))
-    cv2.imwrite(os.path.join(args.outdir, 'fft_white.png'), to_uint8(P_white))
     cv2.imwrite(os.path.join(args.outdir, 'notch_mask.png'), to_uint8(mask))
     cv2.imwrite(os.path.join(args.outdir, 'dehoneycomb.png'), to_uint8(out))
     print(f"Saved results to {args.outdir}")
