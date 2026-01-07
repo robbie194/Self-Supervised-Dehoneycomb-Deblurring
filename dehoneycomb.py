@@ -117,9 +117,10 @@ def dehoneycomb_fft(img_gray: np.ndarray,
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Unsupervised single-image dehoneycomb via FFT notch filtering.")
-    parser.add_argument('--data_path', type=str, default='datasets/fibre/', help='folder of input image')
-    parser.add_argument('--image', type=str, default='00000000_350000.bmp', help='image filename')
-    parser.add_argument('--outdir', type=str, default='results/dehoneycomb', help='output directory')
+    parser.add_argument('--data_path', type=str, default='datasets/fibre/', help='path to blurry image')
+    parser.add_argument('--image', type=str, default='Image_20251130053749926_crop_1.png',
+                        help='Path to honeycomb raw image (grayscale or RGB).')
+    parser.add_argument('--outdir', type=str, default='results/fibre_dehoney', help='output directory')
     parser.add_argument('--rmin_frac', type=float, default=0.05, help='min radius fraction for ring search')
     parser.add_argument('--rmax_frac', type=float, default=0.45, help='max radius fraction for ring search')
     parser.add_argument('--notch_width_frac', type=float, default=0.07, help='notch width as fraction of ring radius')
