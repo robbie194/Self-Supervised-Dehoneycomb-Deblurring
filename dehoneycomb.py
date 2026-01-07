@@ -169,7 +169,7 @@ def dehoneycomb_fft(img_gray: np.ndarray,
                     peak_topk: int = 16,
                     peak_sep: int = 8,
                     peak_sigma: float = 6.0,
-                    add_harmonic: bool = True) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+                    add_harmonic: bool = True) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     x = normalize01(img_gray)
     H, W = x.shape
     # window to reduce edge leakage (raised to avoid dark borders)
@@ -205,7 +205,7 @@ def dehoneycomb_fft(img_gray: np.ndarray,
     flat = cv2.GaussianBlur(out, (0, 0), sigmaX=sigma_flat, sigmaY=sigma_flat)
     out = out / (flat + 1e-6)
     out = normalize01(out)
-    return out, mag, mask
+    return out, mag, mask, P_white
 
 
 def main() -> None:
@@ -226,7 +226,7 @@ def main() -> None:
     ensure_dir(args.outdir)
 
     img_gray = read_gray(args.data_path + args.image)
-    out, mag, mask = dehoneycomb_fft(
+    out, mag, mask, P_white = dehoneycomb_fft(
         img_gray,
         rmin_frac=args.rmin_frac,
         rmax_frac=args.rmax_frac,
