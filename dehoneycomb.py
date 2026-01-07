@@ -71,9 +71,9 @@ def estimate_honeycomb_radius(mag: np.ndarray,
     return float(rmin + k)
 
 
-def build_notch_mask(shape_hw: Tuple[int, int],
-                     radii: List[float],
-                     sigma: float) -> np.ndarray:
+def build_ring_notch_mask(shape_hw: Tuple[int, int],
+                          radii: List[float],
+                          sigma: float) -> np.ndarray:
     H, W = shape_hw
     cy, cx = H // 2, W // 2
     yy, xx = np.ogrid[:H, :W]
@@ -88,14 +88,71 @@ def build_notch_mask(shape_hw: Tuple[int, int],
     return mask.astype(np.float32)
 
 
+def find_fft_peaks(mag: np.ndarray,
+                   rmin_frac: float = 0.05,
+                   rmax_frac: float = 0.45,
+                   topk: int = 12,
+                   peak_sep: int = 8) -> List[Tuple[int, int]]:
+    H, W = mag.shape
+    cy, cx = H // 2, W // 2
+    yy, xx = np.ogrid[:H, :W]
+    rr = np.sqrt((yy - cy) ** 2 + (xx - cx) ** 2)
+    rmin = float(rmin_frac * min(H, W))
+    rmax = float(rmax_frac * min(H, W))
+    mask = (rr >= rmin) & (rr <= rmax)
+    mag_f = mag * mask
+    flat_idx = np.argsort(mag_f.ravel())[::-1]
+    peaks: List[Tuple[int, int]] = []
+    for idx in flat_idx:
+        if mag_f.ravel()[idx] <= 0:
+            break
+        y0 = idx // W
+        x0 = idx % W
+        ok = True
+        for (py, px) in peaks:
+            if (y0 - py) ** 2 + (x0 - px) ** 2 < peak_sep ** 2:
+                ok = False
+                break
+        if ok:
+            peaks.append((y0, x0))
+        if len(peaks) >= topk:
+            break
+    return peaks
+
+
+def build_peak_notch_mask(shape_hw: Tuple[int, int],
+                          peaks_yx: List[Tuple[int, int]],
+                          sigma: float) -> np.ndarray:
+    H, W = shape_hw
+    cy, cx = H // 2, W // 2
+    yy, xx = np.ogrid[:H, :W]
+    mask = np.ones((H, W), dtype=np.float32)
+    sig = max(1.0, float(sigma))
+    for (py, px) in peaks_yx:
+        # notch at peak and its symmetric counterpart
+        for (qy, qx) in [(py, px), (2 * cy - py, 2 * cx - px)]:
+            dy = yy - int(qy)
+            dx = xx - int(qx)
+            d2 = (dy * dy + dx * dx).astype(np.float32)
+            notch = 1.0 - np.exp(-0.5 * d2 / (sig * sig))
+            mask *= notch
+    return mask.astype(np.float32)
+
+
 def dehoneycomb_fft(img_gray: np.ndarray,
                     rmin_frac: float = 0.05,
                     rmax_frac: float = 0.45,
-                    notch_width_frac: float = 0.07,
+                    notch_width_frac: float = 0.12,
+                    peak_topk: int = 12,
+                    peak_sep: int = 8,
+                    peak_sigma: float = 4.0,
                     add_harmonic: bool = True) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     x = normalize01(img_gray)
     H, W = x.shape
-    F = np.fft.fftshift(np.fft.fft2(x))
+    # window to reduce edge leakage
+    wy = np.hanning(H)[:, None]
+    wx = np.hanning(W)[None, :]
+    F = np.fft.fftshift(np.fft.fft2(x * wy * wx))
     mag = np.abs(F)
 
     r0 = estimate_honeycomb_radius(mag, rmin_frac=rmin_frac, rmax_frac=rmax_frac)
@@ -107,7 +164,11 @@ def dehoneycomb_fft(img_gray: np.ndarray,
     if add_harmonic and (2.0 * r0) < (rmax_frac * min(H, W)):
         radii.append(2.0 * r0)
 
-    mask = build_notch_mask((H, W), radii=radii, sigma=sigma)
+    ring_mask = build_ring_notch_mask((H, W), radii=radii, sigma=sigma)
+    peaks = find_fft_peaks(mag, rmin_frac=rmin_frac, rmax_frac=rmax_frac,
+                           topk=peak_topk, peak_sep=peak_sep)
+    peak_mask = build_peak_notch_mask((H, W), peaks_yx=peaks, sigma=peak_sigma)
+    mask = ring_mask * peak_mask
     Ff = F * mask
     x_f = np.fft.ifft2(np.fft.ifftshift(Ff))
     out = np.real(x_f).astype(np.float32)
@@ -123,7 +184,10 @@ def main() -> None:
     parser.add_argument('--outdir', type=str, default='results/fibre_dehoney', help='output directory')
     parser.add_argument('--rmin_frac', type=float, default=0.05, help='min radius fraction for ring search')
     parser.add_argument('--rmax_frac', type=float, default=0.45, help='max radius fraction for ring search')
-    parser.add_argument('--notch_width_frac', type=float, default=0.07, help='notch width as fraction of ring radius')
+    parser.add_argument('--notch_width_frac', type=float, default=0.12, help='notch width as fraction of ring radius')
+    parser.add_argument('--peak_topk', type=int, default=12, help='max FFT peaks for notch')
+    parser.add_argument('--peak_sep', type=int, default=8, help='min separation between FFT peaks')
+    parser.add_argument('--peak_sigma', type=float, default=4.0, help='notch sigma around FFT peaks (pixels)')
     parser.add_argument('--no_harmonic', action='store_true', help='disable 2nd harmonic notch')
     args = parser.parse_args()
 
@@ -135,6 +199,9 @@ def main() -> None:
         rmin_frac=args.rmin_frac,
         rmax_frac=args.rmax_frac,
         notch_width_frac=args.notch_width_frac,
+        peak_topk=args.peak_topk,
+        peak_sep=args.peak_sep,
+        peak_sigma=args.peak_sigma,
         add_harmonic=(not args.no_harmonic),
     )
 
