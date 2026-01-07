@@ -1,6 +1,6 @@
 import argparse
 import os
-from typing import List, Optional, Tuple
+from typing import Optional, Tuple
 
 import numpy as np
 import cv2
@@ -50,18 +50,22 @@ def radial_profile(mag: np.ndarray) -> np.ndarray:
     sum_r = np.bincount(rb.ravel(), weights=mag.ravel(), minlength=rmax)
     cnt_r = np.bincount(rb.ravel(), minlength=rmax)
     cnt_r = np.maximum(cnt_r, 1)
-    prof = sum_r / cnt_r
-    return prof.astype(np.float32)
+    return (sum_r / cnt_r).astype(np.float32)
 
 
-def estimate_honeycomb_radius(mag: np.ndarray,
-                              rmin_frac: float = 0.05,
-                              rmax_frac: float = 0.45) -> Optional[float]:
-    H, W = mag.shape
-    rmin = int(rmin_frac * min(H, W))
+def estimate_fcomb(P: np.ndarray,
+                   rmin_frac: float = 0.05,
+                   rmax_frac: float = 0.45,
+                   baseline_sigma: float = 15.0) -> Optional[float]:
+    """Estimate honeycomb frequency radius from radial average of log-spectrum."""
+    H, W = P.shape
+    rmin = max(2, int(rmin_frac * min(H, W)))
     rmax = int(rmax_frac * min(H, W))
-    prof = radial_profile(np.log1p(mag))
+    prof = radial_profile(P)
     prof = smooth_1d(prof, sigma=2.5)
+    if baseline_sigma > 0:
+        base = smooth_1d(prof, sigma=baseline_sigma)
+        prof = prof - base
     if rmax <= rmin + 3 or rmax >= prof.size:
         return None
     seg = prof[rmin:rmax]
@@ -71,131 +75,67 @@ def estimate_honeycomb_radius(mag: np.ndarray,
     return float(rmin + k)
 
 
-def build_ring_notch_mask(shape_hw: Tuple[int, int],
-                          radii: List[float],
-                          sigma: float) -> np.ndarray:
+def build_soft_lowpass(shape_hw: Tuple[int, int],
+                       fc: float,
+                       sigma: float = 10.0) -> np.ndarray:
+    """Binary low-pass disk smoothed by Gaussian (soft spectral mask)."""
     H, W = shape_hw
     cy, cx = H // 2, W // 2
     yy, xx = np.ogrid[:H, :W]
     rr = np.sqrt((yy - cy) ** 2 + (xx - cx) ** 2)
-    mask = np.ones((H, W), dtype=np.float32)
-    for r0 in radii:
-        if r0 is None:
-            continue
-        sig = max(1.0, float(sigma))
-        notch = 1.0 - np.exp(-0.5 * ((rr - float(r0)) / sig) ** 2)
-        mask *= notch
-    return mask.astype(np.float32)
-
-
-def find_fft_peaks(mag: np.ndarray,
-                   rmin_frac: float = 0.05,
-                   rmax_frac: float = 0.45,
-                   topk: int = 12,
-                   peak_sep: int = 8) -> List[Tuple[int, int]]:
-    H, W = mag.shape
-    cy, cx = H // 2, W // 2
-    yy, xx = np.ogrid[:H, :W]
-    rr = np.sqrt((yy - cy) ** 2 + (xx - cx) ** 2)
-    rmin = float(rmin_frac * min(H, W))
-    rmax = float(rmax_frac * min(H, W))
-    mask = (rr >= rmin) & (rr <= rmax)
-    mag_f = mag * mask
-    flat_idx = np.argsort(mag_f.ravel())[::-1]
-    peaks: List[Tuple[int, int]] = []
-    for idx in flat_idx:
-        if mag_f.ravel()[idx] <= 0:
-            break
-        y0 = idx // W
-        x0 = idx % W
-        ok = True
-        for (py, px) in peaks:
-            if (y0 - py) ** 2 + (x0 - px) ** 2 < peak_sep ** 2:
-                ok = False
-                break
-        if ok:
-            peaks.append((y0, x0))
-        if len(peaks) >= topk:
-            break
-    return peaks
-
-
-def build_peak_notch_mask(shape_hw: Tuple[int, int],
-                          peaks_yx: List[Tuple[int, int]],
-                          sigma: float) -> np.ndarray:
-    H, W = shape_hw
-    cy, cx = H // 2, W // 2
-    yy, xx = np.ogrid[:H, :W]
-    mask = np.ones((H, W), dtype=np.float32)
+    mask = (rr <= float(fc)).astype(np.float32)
     sig = max(1.0, float(sigma))
-    for (py, px) in peaks_yx:
-        # notch at peak and its symmetric counterpart
-        for (qy, qx) in [(py, px), (2 * cy - py, 2 * cx - px)]:
-            dy = yy - int(qy)
-            dx = xx - int(qx)
-            d2 = (dy * dy + dx * dx).astype(np.float32)
-            notch = 1.0 - np.exp(-0.5 * d2 / (sig * sig))
-            mask *= notch
-    return mask.astype(np.float32)
+    mask = cv2.GaussianBlur(mask, (0, 0), sigmaX=sig, sigmaY=sig)
+    return np.clip(mask, 0.0, 1.0).astype(np.float32)
 
 
 def dehoneycomb_fft(img_gray: np.ndarray,
                     rmin_frac: float = 0.05,
                     rmax_frac: float = 0.45,
-                    notch_width_frac: float = 0.18,
-                    peak_topk: int = 16,
-                    peak_sep: int = 8,
-                    peak_sigma: float = 6.0,
-                    add_harmonic: bool = True) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+                    fc_scale: float = 0.4,
+                    mask_sigma: float = 10.0,
+                    baseline_sigma: float = 15.0) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Adaptive spectral masking based on radial ring detection (Maneas et al.)."""
     x = normalize01(img_gray)
     H, W = x.shape
-    # window to reduce edge leakage (raised to avoid dark borders)
-    wy = np.hanning(H)[:, None]
-    wx = np.hanning(W)[None, :]
-    win = 0.2 + 0.8 * (wy * wx)
-    F = np.fft.fftshift(np.fft.fft2(x * win))
+
+    F = np.fft.fftshift(np.fft.fft2(x))
     mag = np.abs(F)
+    wy = np.hanning(H).astype(np.float32)
+    wx = np.hanning(W).astype(np.float32)
+    window = np.outer(wy, wx)
+    F_est = np.fft.fftshift(np.fft.fft2(x * window))
+    P = np.log1p(np.abs(F_est)).astype(np.float32)
 
-    r0 = estimate_honeycomb_radius(mag, rmin_frac=rmin_frac, rmax_frac=rmax_frac)
-    if r0 is None:
-        return x, mag, np.ones_like(x, dtype=np.float32)
+    fcomb = estimate_fcomb(P,
+                           rmin_frac=rmin_frac,
+                           rmax_frac=rmax_frac,
+                           baseline_sigma=baseline_sigma)
+    if fcomb is None:
+        mask = np.ones((H, W), dtype=np.float32)
+        return x, mag, mask
 
-    sigma = max(2.0, float(notch_width_frac * r0))
-    radii = [r0]
-    if add_harmonic and (2.0 * r0) < (rmax_frac * min(H, W)):
-        radii.append(2.0 * r0)
-
-    ring_mask = build_ring_notch_mask((H, W), radii=radii, sigma=sigma)
-    peaks = find_fft_peaks(mag, rmin_frac=rmin_frac, rmax_frac=rmax_frac,
-                           topk=peak_topk, peak_sep=peak_sep)
-    peak_mask = build_peak_notch_mask((H, W), peaks_yx=peaks, sigma=peak_sigma)
-    mask = ring_mask * peak_mask
+    fc = float(fc_scale) * float(fcomb)
+    fc = max(2.0, min(fc, 0.5 * min(H, W) - 1.0))
+    mask = build_soft_lowpass((H, W), fc=fc, sigma=mask_sigma)
     Ff = F * mask
     x_f = np.fft.ifft2(np.fft.ifftshift(Ff))
     out = np.real(x_f).astype(np.float32)
-    # compensate window-induced shading
-    out = out / (win + 1e-6)
-    # light flat-field to equalize brightness
-    sigma_flat = max(3.0, 0.02 * min(H, W))
-    flat = cv2.GaussianBlur(out, (0, 0), sigmaX=sigma_flat, sigmaY=sigma_flat)
-    out = out / (flat + 1e-6)
     out = normalize01(out)
     return out, mag, mask
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Unsupervised single-image dehoneycomb via FFT notch filtering.")
+    parser = argparse.ArgumentParser(description="Unsupervised single-image dehoneycomb via adaptive spectral masking.")
     parser.add_argument('--data_path', type=str, default='datasets/fibre/', help='path to blurry image')
     parser.add_argument('--image', type=str, default='Image_20251130053749926_crop_1.png',
                         help='Path to honeycomb raw image (grayscale or RGB).')
     parser.add_argument('--outdir', type=str, default='results/fibre_dehoney', help='output directory')
     parser.add_argument('--rmin_frac', type=float, default=0.05, help='min radius fraction for ring search')
     parser.add_argument('--rmax_frac', type=float, default=0.45, help='max radius fraction for ring search')
-    parser.add_argument('--notch_width_frac', type=float, default=0.18, help='notch width as fraction of ring radius')
-    parser.add_argument('--peak_topk', type=int, default=16, help='max FFT peaks for notch')
-    parser.add_argument('--peak_sep', type=int, default=8, help='min separation between FFT peaks')
-    parser.add_argument('--peak_sigma', type=float, default=6.0, help='notch sigma around FFT peaks (pixels)')
-    parser.add_argument('--no_harmonic', action='store_true', help='disable 2nd harmonic notch')
+    parser.add_argument('--fc_scale', type=float, default=0.4, help='fc = fc_scale * fcomb')
+    parser.add_argument('--mask_sigma', type=float, default=10.0, help='Gaussian std for soft mask')
+    parser.add_argument('--baseline_sigma', type=float, default=15.0, help='radial baseline smooth sigma')
     args = parser.parse_args()
 
     ensure_dir(args.outdir)
@@ -205,16 +145,14 @@ def main() -> None:
         img_gray,
         rmin_frac=args.rmin_frac,
         rmax_frac=args.rmax_frac,
-        notch_width_frac=args.notch_width_frac,
-        peak_topk=args.peak_topk,
-        peak_sep=args.peak_sep,
-        peak_sigma=args.peak_sigma,
-        add_harmonic=(not args.no_harmonic),
+        fc_scale=args.fc_scale,
+        mask_sigma=args.mask_sigma,
+        baseline_sigma=args.baseline_sigma,
     )
 
     cv2.imwrite(os.path.join(args.outdir, 'input.png'), to_uint8(img_gray))
     cv2.imwrite(os.path.join(args.outdir, 'fft_mag.png'), to_uint8(np.log1p(mag)))
-    cv2.imwrite(os.path.join(args.outdir, 'notch_mask.png'), to_uint8(mask))
+    cv2.imwrite(os.path.join(args.outdir, 'mask.png'), to_uint8(mask))
     cv2.imwrite(os.path.join(args.outdir, 'dehoneycomb.png'), to_uint8(out))
     print(f"Saved results to {args.outdir}")
 
