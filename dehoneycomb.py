@@ -142,17 +142,18 @@ def build_peak_notch_mask(shape_hw: Tuple[int, int],
 def dehoneycomb_fft(img_gray: np.ndarray,
                     rmin_frac: float = 0.05,
                     rmax_frac: float = 0.45,
-                    notch_width_frac: float = 0.12,
-                    peak_topk: int = 12,
+                    notch_width_frac: float = 0.18,
+                    peak_topk: int = 16,
                     peak_sep: int = 8,
-                    peak_sigma: float = 4.0,
+                    peak_sigma: float = 6.0,
                     add_harmonic: bool = True) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     x = normalize01(img_gray)
     H, W = x.shape
-    # window to reduce edge leakage
+    # window to reduce edge leakage (raised to avoid dark borders)
     wy = np.hanning(H)[:, None]
     wx = np.hanning(W)[None, :]
-    F = np.fft.fftshift(np.fft.fft2(x * wy * wx))
+    win = 0.2 + 0.8 * (wy * wx)
+    F = np.fft.fftshift(np.fft.fft2(x * win))
     mag = np.abs(F)
 
     r0 = estimate_honeycomb_radius(mag, rmin_frac=rmin_frac, rmax_frac=rmax_frac)
@@ -172,6 +173,12 @@ def dehoneycomb_fft(img_gray: np.ndarray,
     Ff = F * mask
     x_f = np.fft.ifft2(np.fft.ifftshift(Ff))
     out = np.real(x_f).astype(np.float32)
+    # compensate window-induced shading
+    out = out / (win + 1e-6)
+    # light flat-field to equalize brightness
+    sigma_flat = max(3.0, 0.02 * min(H, W))
+    flat = cv2.GaussianBlur(out, (0, 0), sigmaX=sigma_flat, sigmaY=sigma_flat)
+    out = out / (flat + 1e-6)
     out = normalize01(out)
     return out, mag, mask
 
@@ -184,10 +191,10 @@ def main() -> None:
     parser.add_argument('--outdir', type=str, default='results/fibre_dehoney', help='output directory')
     parser.add_argument('--rmin_frac', type=float, default=0.05, help='min radius fraction for ring search')
     parser.add_argument('--rmax_frac', type=float, default=0.45, help='max radius fraction for ring search')
-    parser.add_argument('--notch_width_frac', type=float, default=0.12, help='notch width as fraction of ring radius')
-    parser.add_argument('--peak_topk', type=int, default=12, help='max FFT peaks for notch')
+    parser.add_argument('--notch_width_frac', type=float, default=0.18, help='notch width as fraction of ring radius')
+    parser.add_argument('--peak_topk', type=int, default=16, help='max FFT peaks for notch')
     parser.add_argument('--peak_sep', type=int, default=8, help='min separation between FFT peaks')
-    parser.add_argument('--peak_sigma', type=float, default=4.0, help='notch sigma around FFT peaks (pixels)')
+    parser.add_argument('--peak_sigma', type=float, default=6.0, help='notch sigma around FFT peaks (pixels)')
     parser.add_argument('--no_harmonic', action='store_true', help='disable 2nd harmonic notch')
     args = parser.parse_args()
 
