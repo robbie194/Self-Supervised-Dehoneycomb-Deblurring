@@ -81,7 +81,7 @@ parser.add_argument('--num_iter', type=int, default=4000, help='number of epochs
 parser.add_argument('--img_size', type=int, default=[256, 256], help='size of each image dimension')
 parser.add_argument('--kernel_size', type=int, default=[31, 31], help='size of blur kernel [height, width]')
 parser.add_argument('--data_path', type=str, default="datasets/fibre/", help='path to blurry image')
-parser.add_argument('--data_name', type=str, default="Image_20251130053749926_crop_1.png", help='data_name to blurry image')
+parser.add_argument('--data_name', type=str, default="00000000_350000.bmp", help='data_name to blurry image')
 parser.add_argument('--save_path', type=str, default="results/fibre/", help='path to save results')
 parser.add_argument('--new_size', type=int, default=200, help='new_size long side rescale')
 parser.add_argument('--save_frequency', type=int, default=100, help='lfrequency to save results')
@@ -126,7 +126,7 @@ if image_observe is None:
 imgname = os.path.basename(image_observe)
 imgname = os.path.splitext(imgname)[0]
 print("imgname", imgname)
-
+print("image_observe", image_observe)
 _, imgs = get_image(image_observe, resize_longest_side=opt.new_size)
 y = np_to_torch(imgs).type(dtype)
 print("tyf y", y.shape)
@@ -161,10 +161,10 @@ psf = PhysicsPSF(ksize_hw=(opt.kernel_size[0], opt.kernel_size[1]),
                  init_sigma1=1.6, init_delta=1.6, init_alpha=0.9)
 psf = psf.type(dtype)
 
-# Fusion weight beta = sigmoid(beta_raw)
-beta_init = max(1e-5, min(1 - 1e-5, float(opt.beta_init)))
-beta_logit = np.log(beta_init / (1 - beta_init)).astype(np.float32)
-beta_raw = nn.Parameter(torch.tensor(beta_logit))
+# # Fusion weight beta = sigmoid(beta_raw)
+# beta_init = max(1e-5, min(1 - 1e-5, float(opt.beta_init)))
+# beta_logit = np.log(beta_init / (1 - beta_init)).astype(np.float32)
+# beta_raw = nn.Parameter(torch.tensor(beta_logit))
 
 # Losses
 tv_weight = 1e-6  # keep same as V2 by default
@@ -176,7 +176,7 @@ optimizer = torch.optim.Adam([
     {'params': net.parameters()},
     {'params': net_kernel.parameters(), 'lr': 1e-4},
     {'params': psf.parameters(), 'lr': 1e-4},
-    {'params': [beta_raw], 'lr': 5e-3},
+    # {'params': [beta_raw], 'lr': 5e-3},
 ], lr=LR)
 scheduler = MultiStepLR(optimizer, milestones=[700, 800, 900], gamma=0.5)
 
@@ -194,16 +194,18 @@ for step in tqdm(range(num_iter)):
 
     # image and kernels
     out_x = net(net_input)
-    k_free = net_kernel(net_input_kernel).view(-1, 1, opt.kernel_size[0], opt.kernel_size[1])  # fcn includes Softmax
+    k_free = net_kernel(net_input_kernel).view(-1, 1,
+                                               opt.kernel_size[0],
+                                               opt.kernel_size[1])  # fcn includes Softmax
     k_phys = psf()
-    beta = torch.sigmoid(beta_raw.to(out_x.device))
+    # beta = torch.sigmoid(beta_raw.to(out_x.device))
     # print("beta", beta)
     beta = 0
     k_mix = (1.0 - beta) * k_free + beta * k_phys
     k_mix = k_mix / (k_mix.sum() + 1e-12)
-    print("out_x.shape",out_x.shape)
+    # print("out_x.shape",out_x.shape)
     out_y = nn.functional.conv2d(out_x, k_mix, padding=0, bias=None)
-    print("out_y.shape", out_y.shape)
+    # print("out_y.shape", out_y.shape)
     # losses: data + TV + physics consistency
     total_loss = mse(out_y, y) + tv_loss(out_x)
     if opt.mu_phys > 0:

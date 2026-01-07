@@ -149,11 +149,11 @@ def main():
     parser.add_argument('--image', type=str,
                         default='../datasets/fibre/Image_20251130053749926.bmp',
                         help='Path to source image')
-    parser.add_argument('--centers', type=str, default='1700 1800',
+    parser.add_argument('--centers', type=str, default='1720, 1550', # 左右， 上下
                         help='Inline centers: "x,y; x,y; ..." or "x y; ..."')
     parser.add_argument('--centers_file', type=str, default='',
                         help='Text file with one coordinate per line: "x y" or "x,y"')
-    parser.add_argument('--patch_size', type=str, default='800',
+    parser.add_argument('--patch_size', type=str, default='400, 400',
                         help='Patch size: int (e.g. 41) or "W,H"')
     parser.add_argument('--outdir', type=str, default='',
                         help='Output directory; default is the image directory')

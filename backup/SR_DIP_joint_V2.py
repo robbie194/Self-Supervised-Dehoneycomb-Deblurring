@@ -1,6 +1,7 @@
 import argparse
 import os
 from typing import Tuple
+import warnings
 
 import numpy as np
 import cv2
@@ -20,11 +21,12 @@ from networks.skip import skip
 from networks.fcn import fcn
 from utils.common_utils import get_noise, np_to_torch, torch_to_np
 from loss.TVLoss import TVLoss
+from utils.common_utils import *
 
 """
 2025.12.27
 V1: Designed by AI
-V2: change
+V2: 不加 SR, 让 DIP可以正常跑， 不管是不是先压缩图像
 """
 
 class PhysicsPSF(nn.Module):
@@ -108,18 +110,28 @@ def scatter_impulse(values: torch.Tensor, points_xy: torch.Tensor, shape_hw: Tup
     return imp
 
 
+
+
 def main():
     parser = argparse.ArgumentParser(description='Joint deblur + de-honeycomb (SR + DIP)')
     parser.add_argument('--data_path', type=str, default='datasets/fibre/', help='folder of input image (same as SR_model)')
-    parser.add_argument('--image', type=str, default='Image_20251130053749926_crop_2.png', help='image filename (same as SR_model)')
+    # parser.add_argument('--image', type=str,
+    #                     default='Image_20251130053749926_crop_2.png',
+    #                     help='image filename (same as SR_model)')
+    parser.add_argument('--image', type=str,
+                        default='00000000_350000.bmp',
+                        help='image filename (same as SR_model)')
+
     parser.add_argument('--outdir', type=str, default='results/fibre_joint', help='output directory')
-    parser.add_argument('--num_iter', type=int, default=1500)
+    parser.add_argument('--num_iter', type=int, default=4000)
     parser.add_argument('--kernel_size', type=int, nargs=2, default=[31, 31])
-    parser.add_argument('--patch_scale', type=float, default=0.7, help='template g patch scale')
+    parser.add_argument('--new_size', type=int, default=200, help='new_size long side rescale')
     parser.add_argument('--save_frequency', type=int, default=100)
-    parser.add_argument('--mu_phys', type=float, default=0)
+    parser.add_argument('--mu_phys', type=float, default=2)
     parser.add_argument('--tv_weight', type=float, default=1e-6)
 
+
+    parser.add_argument('--patch_scale', type=float, default=0.7, help='template g patch scale')
     # Detection mode and FFT params
     parser.add_argument("--detect_mode", type=str, default="fft", choices=["fft", "spatial"],
                         help="Use frequency-domain lattice detection (fft) or local-spatial peaks (spatial)")
@@ -134,13 +146,28 @@ def main():
     torch.backends.cudnn.enabled = True
     torch.backends.cudnn.benchmark = True
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    dtype = torch.cuda.FloatTensor if device == 'cuda' else torch.FloatTensor
+    dtype = torch.cuda.FloatTensor
+    warnings.filterwarnings("ignore")
 
     os.makedirs(args.outdir, exist_ok=True)
 
+
+    """
+    ##################################################################
+    SR part 
+    """
     # 1) Load and preprocess
     # Match SR_model reading convention (concatenation)
     img_gray = SR.read_gray(args.data_path + args.image)
+    hh, ww = img_gray.shape
+    print("ww, hh", ww, hh)
+    scale = args.new_size / max(ww, hh)
+    new_w = int(ww * scale)
+    new_h = int(hh * scale)
+    img_gray = cv2.resize(img_gray, (new_w, new_h))
+    cv2.imwrite(os.path.join(args.outdir, "img_gray.png"), to_uint8(img_gray))
+
+
     y = SR.preprocess(img_gray)  # [0,1]
     H, W = y.shape
     print("H, W", H, W)
@@ -153,7 +180,6 @@ def main():
     cv2.imwrite(os.path.join(args.outdir, "points_overlay.png"), overlay_pts)
     canvas_pts = SR.draw_points_on_blank((H, W), points_xy, radius=4, bg_value=255, color=(0, 0, 255))
     cv2.imwrite(os.path.join(args.outdir, "points_canvas.png"), canvas_pts)
-
 
     # 3) Estimate g with robust fallback
     try:
@@ -174,19 +200,29 @@ def main():
         print('[g fallback] using Gaussian P=%d sigma=%.2f (reason: %s)' % (P, sigma, str(e)))
     phi_np = build_phi_from_g(g_np, frac=0.25)
 
-    # 4) Build torch tensors
-    y_t = torch.from_numpy(y).to(device=device, dtype=torch.float32)[None, None, :, :]
+    # y_t = torch.from_numpy(img_gray).to(device=device, dtype=torch.float32)[None, None, :, :]
     g_t = torch.from_numpy(g_np).to(device=device, dtype=torch.float32)[None, None, :, :]
     phi_t = torch.from_numpy(phi_np).to(device=device, dtype=torch.float32)[None, None, :, :]
     pts_t = torch.from_numpy(points_xy).to(device=device, dtype=torch.float32)
 
 
+    """
+    ##################################################################
+    DIP
+    """
+    # Get y_t
+    # _, imgs = get_image(args.data_path + args.image, resize_longest_side=args.new_size)
+    _, imgs = get_image(args.data_path + args.image)
+    y_t = np_to_torch(imgs).type(dtype)
+    img_size = imgs.shape
+    print("tyf img_size", img_size)
 
 
     # DIP image generator
     input_depth = 8
+    H, W = img_size[1], img_size[2]
     padh, padw = args.kernel_size[0] - 1, args.kernel_size[1] - 1
-    net_input = get_noise(input_depth, 'noise', (H+padh, W+padw)).to(device)
+    net_input = get_noise(input_depth, 'noise', (H+padh, W+padw)).type(dtype)
     net = skip(input_depth, 1,
                num_channels_down=[128, 128, 128, 128, 128],
                num_channels_up=[128, 128, 128, 128, 128],
@@ -208,83 +244,80 @@ def main():
     psf = psf.type(dtype)
 
     # Scale and bias for rendering
-    s_raw = nn.Parameter(torch.tensor(1.0))
-    o_bias = nn.Parameter(torch.tensor(0.0))
+    # s_raw = nn.Parameter(torch.tensor(1.0))
+    # o_bias = nn.Parameter(torch.tensor(0.0))
 
     # Losses
     tv_loss = TVLoss(tv_loss_weight=args.tv_weight)
-    mse = nn.MSELoss()
+    mse = nn.MSELoss().type(dtype)
 
     # Optimizer
     optimizer = torch.optim.Adam([
-        {'params': net.parameters(), 'lr': 1e-3},
+        {'params': net.parameters()},
         {'params': net_kernel.parameters(), 'lr': 1e-4},
         {'params': psf.parameters(), 'lr': 1e-4},
-        {'params': [s_raw, o_bias], 'lr': 5e-3},
-    ])
+        # {'params': [s_raw, o_bias], 'lr': 5e-3},
+    ], lr=0.001)
     scheduler = MultiStepLR(optimizer, milestones=[700, 800, 900], gamma=0.5)
 
     reg_noise_std = 0.001
     net_input_saved = net_input.detach().clone()
-    net_input_kernel_saved = net_input_kernel.detach().clone()
     print("tyf net_input_saved", net_input_saved.shape)
-    print("tyf net_input_kernel_saved", net_input_kernel_saved.shape)
+    # net_input_kernel_saved = net_input_kernel.detach().clone()
+    # print("tyf net_input_kernel_saved", net_input_kernel_saved.shape)
 
     for step in tqdm(range(args.num_iter)):
         # input regularization
         net_input = net_input_saved + reg_noise_std * torch.zeros(net_input_saved.shape).type_as(
             net_input_saved.data).normal_()
-
+        scheduler.step(step)
         optimizer.zero_grad()
 
-        # image and kernels
-        out_x = net(net_input) # [1,1,H+k-1,W+k-1]
-        # print("out_x.shape", out_x.shape)
-        k_free = net_kernel(net_input_kernel).view(-1, 1, args.kernel_size[0],
+        out_x = net(net_input)
+        k_free = net_kernel(net_input_kernel).view(-1, 1,
+                                                   args.kernel_size[0],
                                                    args.kernel_size[1])  # fcn includes Softmax
-        k = k_free / (k_free.sum() + 1e-12)
-        b = nn.functional.conv2d(out_x, k, padding=0, bias=None) # [1,1,H,W]
-        cv2.imwrite(os.path.join(args.outdir, "b.png"), to_uint8(torch_to_np(b).squeeze()))
-        # print("b.shape", b.shape)
-
-        # sampling S: convolve with phi then index at points
-        b_phi = torch_same_conv2d(b, phi_t)  # [1,1,H,W]
-        cv2.imwrite(os.path.join(args.outdir, "b_phi.png"), to_uint8(torch_to_np(b_phi).squeeze()))
-
-        ys = torch.clamp(pts_t[:, 1].round().long(), 0, H - 1)
-        xs = torch.clamp(pts_t[:, 0].round().long(), 0, W - 1)
-        c = b_phi[0, 0, ys, xs].contiguous()  # [M]
-
-        # rendering R: scatter amplitudes then convolve with g
-        imp = scatter_impulse(c, pts_t, (H, W))  # [1,1,H,W]
-        y_hat = torch_same_conv2d(imp, g_t)
-
-        # affine fit
-        s = F.softplus(s_raw)
-        y_fit = s * y_hat + o_bias
-
-        # losses: data + TV + physics consistency (optional)
-        loss = mse(y_fit, y_t) + tv_loss(out_x)
+        k_phys = psf()
+        k_free = k_free / (k_free.sum() + 1e-12)
+        out_y = nn.functional.conv2d(out_x, k_free, padding=0, bias=None)
+        total_loss = mse(out_y, y_t) + tv_loss(out_x)
         if args.mu_phys > 0:
-            k_phys = psf()
-            loss = loss + args.mu_phys * (k_free - k_phys).pow(2).mean()
+            total_loss = total_loss + args.mu_phys * (k_free - k_phys).pow(2).mean()
 
-        loss.backward()
+        total_loss.backward()
         optimizer.step()
-        scheduler.step()
+
+
+
+        # # sampling S: convolve with phi then index at points
+        # b_phi = torch_same_conv2d(b, phi_t)  # [1,1,H,W]
+        # cv2.imwrite(os.path.join(args.outdir, "b_phi.png"), to_uint8(torch_to_np(b_phi).squeeze()))
+        # ys = torch.clamp(pts_t[:, 1].round().long(), 0, H - 1)
+        # xs = torch.clamp(pts_t[:, 0].round().long(), 0, W - 1)
+        # c = b_phi[0, 0, ys, xs].contiguous()  # [M]
+        #
+        # # rendering R: scatter amplitudes then convolve with g
+        # imp = scatter_impulse(c, pts_t, (H, W))  # [1,1,H,W]
+        # y_hat = torch_same_conv2d(imp, g_t)
+        #
+        # # affine fit
+        # s = F.softplus(s_raw)
+        # y_fit = s * y_hat + o_bias
+
+
 
         # just for save
         if (step + 1) % args.save_frequency == 0 or step + 1 == args.num_iter:
 
-            y_hat_np = y_hat.detach().cpu().numpy()[0, 0]
-            cv2.imwrite(os.path.join(args.outdir,
-                                     f'y_hat_{args.kernel_size[0]}.png'),
-                        to_uint8(y_hat_np))
-
-            y_fit_np = y_fit.detach().cpu().numpy()[0, 0]
-            cv2.imwrite(os.path.join(args.outdir,
-                                     f'y_fit_{args.kernel_size[0]}.png'),
-                        to_uint8(y_fit_np))
+            # y_hat_np = y_hat.detach().cpu().numpy()[0, 0]
+            # cv2.imwrite(os.path.join(args.outdir,
+            #                          f'y_hat_{args.kernel_size[0]}.png'),
+            #             to_uint8(y_hat_np))
+            #
+            # y_fit_np = y_fit.detach().cpu().numpy()[0, 0]
+            # cv2.imwrite(os.path.join(args.outdir,
+            #                          f'y_fit_{args.kernel_size[0]}.png'),
+            #             to_uint8(y_fit_np))
 
             # x_np = out_x.detach().clamp(0, 1).cpu().numpy()[0, 0]
             # k_np = k.detach().cpu().numpy()[0, 0]
@@ -302,7 +335,9 @@ def main():
                    (out_x_np * 255).astype(np.uint8))
 
             # 2) side-by-side origin and restored
-            imgs_8 = (y * 255).astype(np.uint8)
+            imgs_save = imgs[0]
+            imgs_save = (imgs_save - imgs_save.min()) / (imgs_save.max() - imgs_save.min() + 1e-12)
+            imgs_8 = (imgs_save * 255).astype(np.uint8)
             out_8 = (out_x_np * 255).astype(np.uint8)
             if imgs_8.shape[0] != out_8.shape[0]:
                 raise ValueError("两张图片的高度不一致，无法水平拼接。")
@@ -312,12 +347,14 @@ def main():
                                                         f'compare_{args.kernel_size[0]}.png'))
 
             # 3) save kernels (mix, free, phys) upscaled for visualization
-            k_np = torch_to_np(k).squeeze()
+            k_np = torch_to_np(k_free).squeeze()
             k_np = k_np / (k_np.max() + 1e-12)
             k_np = (k_np - k_np.min()) / (k_np.max() - k_np.min() + 1e-12)
             k_8 = (k_np * 255).astype(np.uint8)
+            scale = max(1, 10)
+            k_big = cv2.resize(k_8, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST)
             imsave(os.path.join(args.outdir,
-                                f'k_{args.kernel_size[0]}.png'), k_8)
+                                f'k_{args.kernel_size[0]}.png'), k_big)
 
     print(f'Done. Results saved to {args.outdir}')
 
