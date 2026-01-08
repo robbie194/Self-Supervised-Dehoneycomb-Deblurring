@@ -78,7 +78,7 @@ def estimate_fcomb(P: np.ndarray,
 def build_soft_lowpass(shape_hw: Tuple[int, int],
                        fc: float,
                        sigma: float = 10.0) -> np.ndarray:
-    """Binary low-pass disk smoothed by Gaussian (soft spectral mask)."""
+    """Binary low-pass disk smoothed by Gaussian  (soft spectral mask)."""
     H, W = shape_hw
     cy, cx = H // 2, W // 2
     yy, xx = np.ogrid[:H, :W]

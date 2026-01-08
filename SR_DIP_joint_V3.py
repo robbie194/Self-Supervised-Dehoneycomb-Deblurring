@@ -16,6 +16,7 @@ from torch.optim.lr_scheduler import MultiStepLR
 
 # Reuse utilities and S/R pieces from SR_model
 import SR_model as SR
+from dehoneycomb import dehoneycomb_fft
 
 from networks.skip import skip
 from networks.fcn import fcn
@@ -278,7 +279,7 @@ def main():
 
     """
     ##################################################################
-    SR part 
+    SR part
     """
     # 2) Detect core
     _, points_xy, pitch, angle, debug = SR.detect_points_xy(args, img_gray)
@@ -294,6 +295,7 @@ def main():
     g_np = tmpl.g.astype(np.float32)
     cv2.imwrite(os.path.join(args.outdir, 'g.png'), to_uint8(g_np))
     phi_np = build_phi_from_g(g_np, frac=0.25)
+    cv2.imwrite(os.path.join(args.outdir, "phi_np.png"), to_uint8(phi_np))
 
     g_t = torch.from_numpy(g_np).to(device=device, dtype=torch.float32)[None, None, :, :]
     phi_t = torch.from_numpy(phi_np).to(device=device, dtype=torch.float32)[None, None, :, :]
@@ -355,15 +357,32 @@ def main():
     # --- SR: precompute c_obs and mask (only from measured y) ---
     # 1) 让 phi 作用在 y 上，再在 core 点取样，得到 c_obs
     y_phi = torch_same_conv2d(y_t, phi_t)  # [1,1,H,W]
+    # y_phi_np = y_phi.detach().cpu().numpy()[0, 0]  # [H,W]
+    # cv2.imwrite(
+    #     os.path.join(args.outdir, "y_phi.png"),
+    #     to_uint8(y_phi_np)
+    # )
     c_obs = point_sample_bilinear(y_phi, pts_t, H, W).detach()  # [M] 不参与梯度
+    # print("pts_t", len(pts_t), pts_t)
+    # print("c_obs", len(c_obs), c_obs)
 
     # 2) core mask：只在 core 区域做像素域约束（强烈建议）
     mask_t = build_core_mask_from_points(pts_t, g_t, (H, W), thr=0.3).detach()  # [1,1,H,W]
+    # mask_t_np = mask_t.detach().cpu().numpy()[0, 0]  # [H,W]
+    # cv2.imwrite(
+    #     os.path.join(args.outdir, "mask_t_np.png"),
+    #     to_uint8(mask_t_np)
+    # )
 
     for step in tqdm(range(args.num_iter)):
         # input regularization
         net_input = net_input_saved + reg_noise_std * torch.zeros(net_input_saved.shape).type_as(
             net_input_saved.data).normal_()
+        # net_input_np = net_input.detach().cpu().numpy()[0, 0]  # [H,W]
+        # cv2.imwrite(
+        #     os.path.join(args.outdir, "net_input_np.png"),
+        #     to_uint8(net_input_np)
+        # )
         scheduler.step(step)
         optimizer.zero_grad()
 
@@ -375,35 +394,56 @@ def main():
         k_free = k_free / (k_free.sum() + 1e-12)
         out_y = nn.functional.conv2d(out_x, k_free, padding=0, bias=None)
 
+        # b_phi = out_y
+        b_phi = torch_same_conv2d(out_y, phi_t)  # [1,1,H,W]
 
-        b_phi = out_y
         sigma = 0  # px, try 0.25~0.6
         pts_use = pts_t + sigma * torch.randn_like(pts_t)
 
         # S: convolve with phi then index at points
-        # b_phi = torch_same_conv2d(out_y, phi_t)  # [1,1,H,W]
         cv2.imwrite(os.path.join(args.outdir, "b_phi.png"), to_uint8(torch_to_np(b_phi).squeeze()))
         c_pred = point_sample_bilinear(b_phi, pts_use, H, W)  # [M]
+        # print("c_pred", c_pred)
 
         # R: scatter impulses then convolve with g
         imp = scatter_impulse(c_pred, pts_use, (H, W))  # [1,1,H,W]
         y_hat = torch_same_conv2d(imp, g_t)  # [1,1,H,W]
+        cv2.imwrite(os.path.join(args.outdir, "y_hat.png"), to_uint8(torch_to_np(y_hat).squeeze()))
 
         # affine (IMPORTANT: allow signed scale)
         s = s_raw  # allow s < 0 (关键)
         y_fit = s * y_hat + o_bias
+        cv2.imwrite(os.path.join(args.outdir, "y_fit.png"), to_uint8(torch_to_np(y_fit).squeeze()))
+
 
 
 
         # --- Loss design (SR-centric, stable) ---
         # A) sampling-domain loss: match core measurements
         #    主项：对齐 c_pred 与 c_obs，不被 cladding 拖死
-        loss_c = charbonnier(c_pred - c_obs).mean()
+        # loss_c = charbonnier(c_pred - c_obs).mean()
+        def robust_norm(v):
+            med = v.median()
+            mad = (v - med).abs().median() + 1e-6
+            return (v - med) / mad
+        loss_c = charbonnier(robust_norm(c_pred) - robust_norm(c_obs)).mean()
 
         # B) pixel-domain loss ONLY on core mask (weak)
         #    辅项：只在 core 区域约束 y_fit ≈ y
         diff = y_fit - y_t # 先小，后期可增大到 0.1~0.2
         loss_pix = (charbonnier(diff) * mask_t).sum() / (mask_t.sum() + 1e-8)
+
+        # def masked_norm(x, mask, eps=1e-6):
+        #     m = mask
+        #     mu = (x * m).sum() / (m.sum() + eps)
+        #     var = ((x - mu) ** 2 * m).sum() / (m.sum() + eps)
+        #     std = torch.sqrt(var + eps)
+        #     return (x - mu) / (std + eps)
+        #
+        # y_fit_n = masked_norm(y_fit, mask_t)
+        # y_t_n = masked_norm(y_t, mask_t)
+        # loss_pix = (charbonnier(y_fit_n - y_t_n) * mask_t).sum() / (mask_t.sum() + 1e-8)
+
 
         # C) TV on cropped x (avoid padding influence)
         x_crop = out_x[:, :, padh // 2:padh // 2 + H, padw // 2:padw // 2 + W]
@@ -420,8 +460,8 @@ def main():
         loss_grad = lowfreq_grad_loss(y_fit, y_t, mask_t=mask_t, ds=8, w=0.03)
 
         # total loss
-        total_loss = (0 * loss_c + 0.1 * loss_pix + 0.1 * loss_tv + 0.1 * loss_k_m2 +
-                      1 * k_phys_loss + 0.1 * loss_grad)
+        total_loss = (0.00 * loss_c + 0.1 * loss_pix + 0.1 * loss_tv + 0.0 * loss_k_m2 +
+                      0 * k_phys_loss + 0.1 * loss_grad)
         total_loss.backward()
         optimizer.step()
 

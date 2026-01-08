@@ -27,7 +27,7 @@ from utils.common_utils import *
 2025.12.27
 V1: Designed by AI
 V2: 不加 SR, 让 DIP可以正常跑， 不管是不是先压缩图像
-V4:  代码基于V2, 计算先进行差值， 再进行我的DIP, 两阶段不行啊
+V4:  代码基于V2, 计算先进行差值， 再进行我的DIP, 两阶段
     
 """
 
@@ -145,10 +145,12 @@ def main():
     # parser.add_argument('--image', type=str,
     #                     default='Image_20251130053749926_crop_2.png',
     #                     help='image filename (same as SR_model)')
+    # parser.add_argument('--image', type=str,
+    #                     default='00000000_350000.bmp',
+    #                     help='image filename (same as SR_model)')
     parser.add_argument('--image', type=str,
-                        default='00000000_350000.bmp',
+                        default='dehoneycomb.png',
                         help='image filename (same as SR_model)')
-
     parser.add_argument('--outdir', type=str, default='results/fibre_joint', help='output directory')
     parser.add_argument('--num_iter', type=int, default=4000)
     parser.add_argument('--kernel_size', type=int, nargs=2, default=[31, 31])
@@ -177,45 +179,45 @@ def main():
     warnings.filterwarnings("ignore")
     os.makedirs(args.outdir, exist_ok=True)
 
-
-
-    # 1) Load and preprocess
-    # Match SR_model reading convention (concatenation)
-    img_gray = SR.read_gray(args.data_path + args.image)
-    hh, ww = img_gray.shape
-    print("ww, hh", ww, hh)
-    scale = args.new_size / max(ww, hh)
-    new_w = int(ww * scale)
-    new_h = int(hh * scale)
-    img_gray = cv2.resize(img_gray, (new_w, new_h))
-    cv2.imwrite(os.path.join(args.outdir, "img_gray.png"), to_uint8(img_gray))
-    y = SR.preprocess(img_gray)  # [0,1]
-    H, W = y.shape
-    print("H, W", H, W)
-    cv2.imwrite(os.path.join(args.outdir, "y.png"), to_uint8(y))
-
-    # 2) Detect core
-    _, points_xy, pitch, angle, debug = SR.detect_points_xy(args, img_gray)
-    # Save detection overlays
-    overlay_pts = SR._draw_points(img_gray, points_xy, color=(0, 0, 255), r=4)
-    cv2.imwrite(os.path.join(args.outdir, "points_overlay.png"), overlay_pts)
-    canvas_pts = SR.draw_points_on_blank((H, W), points_xy, radius=4, bg_value=255, color=(0, 0, 255))
-    cv2.imwrite(os.path.join(args.outdir, "points_canvas.png"), canvas_pts)
-
-    # 3) Estimate g with robust fallback
-    tmpl = SR.estimate_g_template(img_gray, points_xy, pitch=pitch, patch_scale=args.patch_scale,
-                                  use_median=True, enforce_radial=True, max_patches=4000)
-    g_np = tmpl.g.astype(np.float32)
-    cv2.imwrite(os.path.join(args.outdir, 'g.png'), to_uint8(g_np))
-    phi_np = build_phi_from_g(g_np, frac=0.25)
+    #
+    #
+    # # 1) Load and preprocess
+    # # Match SR_model reading convention (concatenation)
+    # img_gray = SR.read_gray(args.data_path + args.image)
+    # hh, ww = img_gray.shape
+    # print("ww, hh", ww, hh)
+    # scale = args.new_size / max(ww, hh)
+    # new_w = int(ww * scale)
+    # new_h = int(hh * scale)
+    # img_gray = cv2.resize(img_gray, (new_w, new_h))
+    # cv2.imwrite(os.path.join(args.outdir, "img_gray.png"), to_uint8(img_gray))
+    # y = SR.preprocess(img_gray)  # [0,1]
+    # H, W = y.shape
+    # print("H, W", H, W)
+    # cv2.imwrite(os.path.join(args.outdir, "y.png"), to_uint8(y))
+    #
+    # # 2) Detect core
+    # _, points_xy, pitch, angle, debug = SR.detect_points_xy(args, img_gray)
+    # # Save detection overlays
+    # overlay_pts = SR._draw_points(img_gray, points_xy, color=(0, 0, 255), r=4)
+    # cv2.imwrite(os.path.join(args.outdir, "points_overlay.png"), overlay_pts)
+    # canvas_pts = SR.draw_points_on_blank((H, W), points_xy, radius=4, bg_value=255, color=(0, 0, 255))
+    # cv2.imwrite(os.path.join(args.outdir, "points_canvas.png"), canvas_pts)
+    #
+    # # 3) Estimate g with robust fallback
+    # tmpl = SR.estimate_g_template(img_gray, points_xy, pitch=pitch, patch_scale=args.patch_scale,
+    #                               use_median=True, enforce_radial=True, max_patches=4000)
+    # g_np = tmpl.g.astype(np.float32)
+    # cv2.imwrite(os.path.join(args.outdir, 'g.png'), to_uint8(g_np))
+    # phi_np = build_phi_from_g(g_np, frac=0.25)
 
     """
     ##################################################################
     DIP
     """
     # Get y_t
-    # _, imgs = get_image(args.data_path + args.image, resize_longest_side=args.new_size)
-    _, imgs = get_image(args.data_path + args.image)
+    _, imgs = get_image(args.data_path + args.image, resize_longest_side=args.new_size)
+    # _, imgs = get_image(args.data_path + args.image)
     y_t = np_to_torch(imgs).type(dtype)
     img_size = imgs.shape
     print("tyf img_size", img_size)
