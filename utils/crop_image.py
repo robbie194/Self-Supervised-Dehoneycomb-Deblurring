@@ -147,7 +147,7 @@ def load_centers_file(path: str) -> List[Tuple[float, float]]:
 def main():
     parser = argparse.ArgumentParser(description="Crop patches around specified centers and save.")
     parser.add_argument('--image', type=str,
-                        default='../datasets/fibre/Image_20251130053749926.bmp',
+                        default='../datasets/fibre/Image_20251130054400511.bmp',
                         help='Path to source image')
     parser.add_argument('--centers', type=str, default='1720, 1550', # 左右， 上下
                         help='Inline centers: "x,y; x,y; ..." or "x y; ..."')

@@ -28,7 +28,8 @@ from utils.common_utils import *
 2025.12.27
 V1: Designed by AI
 V2: 不加 SR, 让 DIP可以正常跑， 不管是不是先压缩图像。 
-V3: DIP+SR 效果不好！ 但是代码先保留
+V3: DIP+SR 效果不好！ 但是代码先保留, 我要加入新的可学习选项
+V5: 基于V3, 增加残差，想要学习没有找到的空洞，但是失败了。 因为r很容易学习到奇怪的东西， 我们难以准确的控制r
 """
 
 
@@ -145,7 +146,9 @@ def lowfreq_grad_loss(y_fit: torch.Tensor,
 
     return w * (lx + ly)
 
-
+def lowpass(x, k=9):
+    # x: [1,1,H,W]
+    return F.avg_pool2d(x, kernel_size=k, stride=1, padding=k // 2)
 
 
 
@@ -215,6 +218,19 @@ def torch_same_conv2d(x: torch.Tensor, k: torch.Tensor) -> torch.Tensor:
     return F.conv2d(x, k, padding=(pad_h, pad_w))
 
 
+def apply_fft_mask_torch(y_1chw: torch.Tensor, mask_hw: torch.Tensor) -> torch.Tensor:
+    """
+    Apply a fixed spectral mask (from dehoneycomb.py idea) to a 1CHW image.
+    y_1chw: [1,1,H,W], mask_hw: [H,W] in shifted FFT domain.
+    """
+    y = y_1chw[0, 0]
+    F = torch.fft.fft2(y)
+    F = torch.fft.fftshift(F)
+    F = F * mask_hw
+    y_f = torch.fft.ifft2(torch.fft.ifftshift(F))
+    return y_f.real[None, None]
+
+
 def scatter_impulse(values: torch.Tensor, points_xy: torch.Tensor, shape_hw: Tuple[int, int]) -> torch.Tensor:
     """Scatter-add a vector of values into an impulse image at given integer points.
     values: [M] float tensor, points_xy: [M,2] float (x,y), shape_hw: (H,W)
@@ -229,6 +245,89 @@ def scatter_impulse(values: torch.Tensor, points_xy: torch.Tensor, shape_hw: Tup
     imp = imp.view(1, 1, H, W)
     return imp
 
+def splat_bilinear(values: torch.Tensor, points_xy: torch.Tensor, shape_hw):
+    """
+    values: [M], points_xy: [M,2] (x,y) float
+    return: [1,1,H,W] differentiable wrt points_xy (almost everywhere)
+    """
+    H, W = shape_hw
+    x = points_xy[:, 0].clamp(0, W - 1 - 1e-6)
+    y = points_xy[:, 1].clamp(0, H - 1 - 1e-6)
+
+    x0 = torch.floor(x)
+    y0 = torch.floor(y)
+    x1 = x0 + 1
+    y1 = y0 + 1
+
+    x0l = x0.long(); y0l = y0.long()
+    x1l = x1.long().clamp(max=W-1)
+    y1l = y1.long().clamp(max=H-1)
+
+    wx = x - x0
+    wy = y - y0
+
+    w00 = (1-wx) * (1-wy)
+    w10 = wx * (1-wy)
+    w01 = (1-wx) * wy
+    w11 = wx * wy
+
+    imp = torch.zeros((H, W), device=values.device, dtype=values.dtype)
+
+    def add_at(ix, iy, w):
+        idx = (iy * W + ix).view(-1)
+        imp_flat = imp.view(-1)
+        imp_flat.scatter_add_(0, idx, values * w)
+        return
+
+    add_at(x0l, y0l, w00)
+    add_at(x1l, y0l, w10)
+    add_at(x0l, y1l, w01)
+    add_at(x1l, y1l, w11)
+
+    return imp.view(1,1,H,W)
+
+def fit_affine_ls(pred_1chw, tgt_1chw, eps=1e-8):
+    """
+    Closed-form least-squares fit: minimize || s*pred + o - tgt ||^2
+    return s,o (scalars)
+    """
+    p = pred_1chw.reshape(-1)
+    t = tgt_1chw.reshape(-1)
+    mp = p.mean()
+    mt = t.mean()
+    vp = ((p - mp) * (p - mp)).mean()
+    cov = ((p - mp) * (t - mt)).mean()
+    s = cov / (vp + eps)
+    o = mt - s * mp
+    return s, o
+
+def build_gaussian_kernel2d(ksize: int, sigma: float, device, dtype):
+    assert ksize % 2 == 1
+    ax = torch.arange(ksize, device=device, dtype=dtype) - (ksize - 1) / 2.0
+    xx, yy = torch.meshgrid(ax, ax, indexing="ij")
+    k = torch.exp(-(xx * xx + yy * yy) / (2.0 * sigma * sigma))
+    k = k / (k.sum() + 1e-12)
+    return k[None, None, :, :]  # [1,1,ksize,ksize]
+
+def lowpass_gaussian(img_1chw, sigma=5.0):
+    # fixed gaussian blur, same size output
+    if sigma <= 0:
+        return img_1chw
+    ksize = int(2 * int(np.ceil(3 * sigma)) + 1)
+    if ksize < 3:
+        ksize = 3
+    if ksize % 2 == 0:
+        ksize += 1
+    k = build_gaussian_kernel2d(ksize, sigma, img_1chw.device, img_1chw.dtype)
+    pad = ksize // 2
+    return F.conv2d(img_1chw, k, padding=(pad, pad))
+
+def masked_norm(x, mask, eps=1e-6):
+    m = mask
+    mu = (x * m).sum() / (m.sum() + eps)
+    var = ((x - mu) ** 2 * m).sum() / (m.sum() + eps)
+    std = torch.sqrt(var + eps)
+    return (x - mu) / (std + eps)
 
 def main():
     parser = argparse.ArgumentParser(description='Joint deblur + de-honeycomb (SR + DIP)')
@@ -243,7 +342,7 @@ def main():
     #                     help='image filename (same as SR_model)')
 
     parser.add_argument('--outdir', type=str, default='results/fibre_joint', help='output directory')
-    parser.add_argument('--num_iter', type=int, default=500)
+    parser.add_argument('--num_iter', type=int, default=400)
     parser.add_argument('--kernel_size', type=int, nargs=2, default=[31, 31])
     parser.add_argument('--new_size', type=int, default=200, help='new_size long side rescale')
     parser.add_argument('--save_frequency', type=int, default=100)
@@ -276,6 +375,16 @@ def main():
     H, W = img_size[1], img_size[2]
     print("tyf img_size", img_size)
     img_gray = imgs[0]
+    _, _, dh_mask_np = dehoneycomb_fft(
+        img_gray,
+        rmin_frac=0.05,
+        rmax_frac=0.45,
+        fc_scale=0.4,
+        mask_sigma=10.0,
+        baseline_sigma=15.0,
+    )
+
+    dh_mask_t = torch.from_numpy(dh_mask_np).to(device=device, dtype=torch.float32)
 
     """
     ##################################################################
@@ -330,9 +439,10 @@ def main():
                      init_sigma1=1.6, init_delta=1.6, init_alpha=0.9)
     psf = psf.type(dtype)
 
-    # Scale and bias for rendering
-    s_raw = nn.Parameter(torch.tensor(1.0))
-    o_bias = nn.Parameter(torch.tensor(0.0))
+    # r_raw = nn.Parameter(torch.zeros(1, 1, H, W, device=device, dtype=torch.float32))
+    ds = 64
+    r_raw = nn.Parameter(torch.zeros(1, 1, (H + ds - 1) // ds, (W + ds - 1) // ds, device=device))
+
 
     # Losses
     tv_loss = TVLoss(tv_loss_weight=args.tv_weight)
@@ -343,7 +453,7 @@ def main():
         {'params': net.parameters()},
         {'params': net_kernel.parameters(), 'lr': 1e-4},
         {'params': psf.parameters(), 'lr': 1e-4},
-        {'params': [s_raw, o_bias], 'lr': 5e-3},
+        {'params': [r_raw], 'lr': 5e-3},  # residual usually can learn faster
     ], lr=0.001)
     scheduler = MultiStepLR(optimizer, milestones=[700, 800, 900], gamma=0.5)
 
@@ -373,6 +483,8 @@ def main():
     #     os.path.join(args.outdir, "mask_t_np.png"),
     #     to_uint8(mask_t_np)
     # )
+
+
 
     for step in tqdm(range(args.num_iter)):
         # input regularization
@@ -406,19 +518,33 @@ def main():
         # print("c_pred", c_pred)
 
         # R: scatter impulses then convolve with g
-        imp = scatter_impulse(c_pred, pts_use, (H, W))  # [1,1,H,W]
+        # imp = scatter_impulse(c_pred, pts_use, (H, W))  # [1,1,H,W]
+        imp = splat_bilinear(c_pred, pts_use, (H, W))
         y_hat = torch_same_conv2d(imp, g_t)  # [1,1,H,W]
         cv2.imwrite(os.path.join(args.outdir, "y_hat.png"), to_uint8(torch_to_np(y_hat).squeeze()))
 
-        # affine (IMPORTANT: allow signed scale)
-        s = s_raw  # allow s < 0 (关键)
-        y_fit = s * y_hat + o_bias
-        cv2.imwrite(os.path.join(args.outdir, "y_fit.png"), to_uint8(torch_to_np(y_fit).squeeze()))
-
-
-
+        # # affine (IMPORTANT: allow signed scale)
+        # s = s_raw  # allow s < 0 (关键)
+        # y_fit = s * y_hat + o_bias
+        # cv2.imwrite(os.path.join(args.outdir, "y_fit.png"), to_uint8(torch_to_np(y_fit).squeeze()))
 
         # --- Loss design (SR-centric, stable) ---
+
+        # NEW: low-frequency residual r
+        # r_lp = lowpass_gaussian(r_raw, sigma=5)
+        # r_lp = lowpass(r_raw, k=9)
+        # # (optional) clamp residual amplitude to keep it "gentle"
+        # r_lp = r_lp.clamp(-0.5, 0.5)
+
+        r_up = F.interpolate(r_raw, size=(H, W), mode='bilinear', align_corners=False)
+        r_lp = lowpass_gaussian(r_up, sigma=2.0)  # 可选，轻微再平滑
+        r_lp = r_lp.clamp(-0.3, 0.3)
+
+
+        # y_base used for dh-domain fitting
+        y_base = y_hat + r_lp
+        cv2.imwrite(os.path.join(args.outdir, "r_lp.png"), to_uint8(torch_to_np(r_lp).squeeze()))
+
         # A) sampling-domain loss: match core measurements
         #    主项：对齐 c_pred 与 c_obs，不被 cladding 拖死
         # loss_c = charbonnier(c_pred - c_obs).mean()
@@ -429,21 +555,14 @@ def main():
         loss_c = charbonnier(robust_norm(c_pred) - robust_norm(c_obs)).mean()
 
         # B) pixel-domain loss ONLY on core mask (weak)
-        #    辅项：只在 core 区域约束 y_fit ≈ y
-        diff = y_fit - y_t # 先小，后期可增大到 0.1~0.2
-        loss_pix = (charbonnier(diff) * mask_t).sum() / (mask_t.sum() + 1e-8)
+        #   只在 core 区域约束 y_hat ≈ y
+        # diff = y_base - y_t # 先小，后期可增大到 0.1~0.2
+        # loss_pix = (charbonnier(diff) * mask_t).sum() / (mask_t.sum() + 1e-8)
 
-        # def masked_norm(x, mask, eps=1e-6):
-        #     m = mask
-        #     mu = (x * m).sum() / (m.sum() + eps)
-        #     var = ((x - mu) ** 2 * m).sum() / (m.sum() + eps)
-        #     std = torch.sqrt(var + eps)
-        #     return (x - mu) / (std + eps)
-        #
-        # y_fit_n = masked_norm(y_fit, mask_t)
-        # y_t_n = masked_norm(y_t, mask_t)
-        # loss_pix = (charbonnier(y_fit_n - y_t_n) * mask_t).sum() / (mask_t.sum() + 1e-8)
 
+        y_fit_n = masked_norm(y_base, mask_t)
+        y_t_n = masked_norm(y_t, mask_t)
+        loss_pix = (charbonnier(y_fit_n - y_t_n) * mask_t).sum() / (mask_t.sum() + 1e-8)
 
         # C) TV on cropped x (avoid padding influence)
         x_crop = out_x[:, :, padh // 2:padh // 2 + H, padw // 2:padw // 2 + W]
@@ -456,12 +575,27 @@ def main():
         # E) k_phys_loss
         k_phys_loss = (k_free - k_phys).pow(2).mean()
 
-        # F) gradient loss
-        loss_grad = lowfreq_grad_loss(y_fit, y_t, mask_t=mask_t, ds=8, w=0.03)
+        # G) dehoneycomb-domain loss (spectral mask, same as dehoneycomb.py idea)
+        y_base_dh = apply_fft_mask_torch(y_base, dh_mask_t)
+        y_t_dh    = apply_fft_mask_torch(y_t,    dh_mask_t)
+        s_dh, o_dh = fit_affine_ls(y_base_dh, y_t_dh)
+        y_fit_dh = s_dh * y_base_dh + o_dh
+        loss_dh = charbonnier(y_fit_dh - y_t_dh).mean()
+        # loss_dh = 0
+        # for k in [5, 9, 15]:
+        #     loss_dh += charbonnier(lowpass(y_fit_dh, k) - lowpass(y_t_dh, k)).mean()
+        # loss_dh /= 3
+        cv2.imwrite(os.path.join(args.outdir, "y_hat_dh.png"), to_uint8(torch_to_np(y_fit_dh).squeeze()))
+        cv2.imwrite(os.path.join(args.outdir, "y_base_dh.png"), to_uint8(torch_to_np(y_fit_dh).squeeze()))
+        cv2.imwrite(os.path.join(args.outdir, "y_fit_dh.png"), to_uint8(torch_to_np(y_fit_dh).squeeze()))
+        cv2.imwrite(os.path.join(args.outdir, "y_t_dh.png"), to_uint8(torch_to_np(y_t_dh).squeeze()))
 
         # total loss
-        total_loss = (0.00 * loss_c + 0.1 * loss_pix + 0.1 * loss_tv + 0.0 * loss_k_m2 +
-                      0 * k_phys_loss + 0.1 * loss_grad)
+        # residual regularization (IMPORTANT)
+        loss_r = 2 * tv_loss(r_lp) + 1 * r_lp.abs().mean()
+        total_loss = (0.1 * loss_c + 0.5 * loss_pix + 1 * loss_dh
+                      + 1.0 * loss_tv + 0.0 * loss_k_m2 +
+                      0.0 * k_phys_loss) + loss_r
         total_loss.backward()
         optimizer.step()
 
@@ -489,7 +623,7 @@ def main():
             # 1) save image x (cropped back to original size)
             out_x_np = torch_to_np(out_x).squeeze()
             out_x_np = out_x_np[padh//2:padh//2+H, padw//2:padw//2+W]
-            print("out_x_np", np.max(out_x_np), np.min(out_x_np))
+            # print("out_x_np", np.max(out_x_np), np.min(out_x_np))
             # out_x_np = np.clip(out_x_np, 0, 1)
             # out_x_np = (out_x_np - out_x_np.min()) / (out_x_np.max() - out_x_np.min() + 1e-12)
             imsave(os.path.join(args.outdir, f'x_{args.kernel_size[0]}.png'),
