@@ -289,7 +289,7 @@ def main():
     parser.add_argument('--data_path', type=str, default='datasets/fibre/', help='folder of input image (same as SR_model)')
 
     parser.add_argument('--image', type=str,
-                        default='Image_20251130053749926_crop_4.png',
+                        default='Image_20251130054400511_crop_2.png',
                         help='image filename (same as SR_model)')
 
     # parser.add_argument('--image', type=str,
@@ -297,7 +297,7 @@ def main():
     #                     help='image filename (same as SR_model)')
 
     parser.add_argument('--outdir', type=str, default='results/fibre_joint', help='output directory')
-    parser.add_argument('--num_iter', type=int, default=800)
+    parser.add_argument('--num_iter', type=int, default=400)
     parser.add_argument('--kernel_size', type=int, nargs=2, default=[31, 31])
     parser.add_argument('--new_size', type=int, default=200, help='new_size long side rescale')
     parser.add_argument('--save_frequency', type=int, default=100)
@@ -494,7 +494,7 @@ def main():
         # B) pixel-domain loss ONLY on core mask (weak)
         #   只在 core 区域约束 y_fit ≈ y
         diff = y_fit - y_t # 先小，后期可增大到 0.1~0.2
-        loss_pix = (charbonnier(diff) ).sum() / (mask_t.sum() + 1e-8)
+        loss_pix = (charbonnier(diff) * mask_t).sum() / (mask_t.sum() + 1e-8)
 
         # def masked_norm(x, mask, eps=1e-6):
         #     m = mask
@@ -540,7 +540,7 @@ def main():
         cv2.imwrite(os.path.join(args.outdir, "y_t_dh.png"), to_uint8(torch_to_np(y_t_dh).squeeze()))
 
         # total loss
-        total_loss = (0.1 * loss_c + 0.5 * loss_pix + 1 * loss_dh
+        total_loss = (0.1 * loss_c + 0.5 * loss_pix + 0.8 * loss_dh
                       + 1.0 * loss_tv + 0.0 * loss_k_m2 +
                       0.0 * k_phys_loss + 0.0 * loss_grad)
         total_loss.backward()

@@ -10,7 +10,6 @@ import torch.nn as nn
 import torch.nn.functional as F
 from skimage.io import imsave
 from PIL import Image
-from typing import Tuple, Dict, Any
 
 from tqdm import tqdm
 from torch.optim.lr_scheduler import MultiStepLR
@@ -26,12 +25,12 @@ from loss.TVLoss import TVLoss
 from utils.common_utils import *
 
 """
-2025.12.27
+2025.1.9
 V1: Designed by AI
 V2: 不加 SR, 让 DIP可以正常跑， 不管是不是先压缩图像。 
 V3: DIP+SR 效果不好！ 但是代码先保留, 我要加入新的可学习选项
-V6: 
-    尝试不同的不同的图像
+V7:  基于V3, 大家说效果似乎还可以，不resize
+    也就是
 """
 
 
@@ -286,80 +285,13 @@ def splat_bilinear(values: torch.Tensor, points_xy: torch.Tensor, shape_hw):
 
     return imp.view(1,1,H,W)
 
-import numpy as np
-import cv2
-from typing import Tuple, Dict, Any
-
-def resize_gray_long_side(img_gray: np.ndarray, new_size: int) -> Tuple[np.ndarray, Dict[str, Any]]:
-    """
-    等比缩放灰度图，让长边 == new_size。不裁剪，不丢视野信息。
-    返回: (img_resized, meta)
-      meta 里包含 scale, old_hw, new_hw 方便同步缩放点/参数
-    """
-    if img_gray.ndim != 2:
-        raise ValueError(f"img_gray must be HxW grayscale, got shape={img_gray.shape}")
-
-    H, W = img_gray.shape
-    long_side = max(H, W)
-    if long_side == 0:
-        raise ValueError("Empty image.")
-
-    scale = float(new_size) / float(long_side)
-
-    # 如果已经是目标尺寸，直接返回
-    if abs(scale - 1.0) < 1e-12:
-        meta = {"scale": 1.0, "old_hw": (H, W), "new_hw": (H, W)}
-        return img_gray.copy(), meta
-
-    new_H = int(round(H * scale))
-    new_W = int(round(W * scale))
-
-    # 防止出现 0 尺寸
-    new_H = max(1, new_H)
-    new_W = max(1, new_W)
-
-    # 缩小用 AREA 最稳，放大用 LINEAR/CUBIC
-    if scale < 1.0:
-        interp = cv2.INTER_AREA
-    else:
-        interp = cv2.INTER_CUBIC  # 或 cv2.INTER_LINEAR
-
-    img_rs = cv2.resize(img_gray, (new_W, new_H), interpolation=interp)
-
-    meta = {"scale": scale, "old_hw": (H, W), "new_hw": (new_H, new_W)}
-    return img_rs, meta
-
-
-def scale_points_pitch_angle(points_xy: np.ndarray,
-                             pitch: float,
-                             angle: float,
-                             scale: float) -> Tuple[np.ndarray, float, float]:
-    """
-    同步缩放检测结果：
-      - points_xy: (x,y) 坐标乘 scale
-      - pitch: 像素尺度乘 scale
-      - angle: 角度不随等比缩放变化，原样返回
-
-    points_xy: [N,2]  (x,y)
-    """
-    if points_xy.ndim != 2 or points_xy.shape[1] != 2:
-        raise ValueError(f"points_xy must be Nx2, got shape={points_xy.shape}")
-
-    pts = points_xy.astype(np.float32).copy()
-    pts[:, 0] *= float(scale)
-    pts[:, 1] *= float(scale)
-
-    pitch_s = float(pitch) * float(scale)
-    angle_s = float(angle)  # 等比缩放不改变方向角
-
-    return pts, pitch_s, angle_s
 
 def main():
     parser = argparse.ArgumentParser(description='Joint deblur + de-honeycomb (SR + DIP)')
     parser.add_argument('--data_path', type=str, default='datasets/fibre/', help='folder of input image (same as SR_model)')
 
     parser.add_argument('--image', type=str,
-                        default='Image_20251130053749926_crop_1.png',
+                        default='Image_20251130054400511_crop_1.png',
                         help='image filename (same as SR_model)')
 
     # parser.add_argument('--image', type=str,
@@ -369,7 +301,7 @@ def main():
     parser.add_argument('--outdir', type=str, default='results/fibre_joint', help='output directory')
     parser.add_argument('--num_iter', type=int, default=400)
     parser.add_argument('--kernel_size', type=int, nargs=2, default=[31, 31])
-    parser.add_argument('--new_size', type=int, default=500, help='new_size long side rescale')
+    parser.add_argument('--new_size', type=int, default=200, help='new_size long side rescale')
     parser.add_argument('--save_frequency', type=int, default=100)
     parser.add_argument('--tv_weight', type=float, default=1e-6)
 
@@ -392,16 +324,14 @@ def main():
     warnings.filterwarnings("ignore")
     os.makedirs(args.outdir, exist_ok=True)
 
-    """
-    读取 原始 y 
-    """
+    # 1. Get y_t
+    # _, imgs = get_image(args.data_path + args.image, resize_longest_side=args.new_size)
     _, imgs = get_image(args.data_path + args.image)
+    y_t = np_to_torch(imgs).type(dtype)
     img_size = imgs.shape
-    Hl, Wl = img_size[1], img_size[2]
+    H, W = img_size[1], img_size[2]
     print("tyf img_size", img_size)
     img_gray = imgs[0]
-
-    # 全图fft去蜂窝， 可能不需要
     _, _, dh_mask_np = dehoneycomb_fft(
         img_gray,
         rmin_frac=0.05,
@@ -410,38 +340,23 @@ def main():
         mask_sigma=10.0,
         baseline_sigma=15.0,
     )
+
     dh_mask_t = torch.from_numpy(dh_mask_np).to(device=device, dtype=torch.float32)
 
-    # Detect core
-    _, points_xy, pitch, angle, _ = SR.detect_points_xy(args, img_gray)
+    """
+    ##################################################################
+    SR part
+    """
+    # 2) Detect core
+    _, points_xy, pitch, angle, debug = SR.detect_points_xy(args, img_gray)
     # Save detection overlays
-    overlay_pts = SR._draw_points(img_gray, points_xy, color=(0, 0, 255), r=1)
+    overlay_pts = SR._draw_points(img_gray, points_xy, color=(0, 0, 255), r=4)
     cv2.imwrite(os.path.join(args.outdir, "points_overlay.png"), overlay_pts)
-    canvas_pts = SR.draw_points_on_blank((Hl, Wl), points_xy, radius=4, bg_value=255, color=(0, 0, 255))
+    canvas_pts = SR.draw_points_on_blank((H, W), points_xy, radius=4, bg_value=255, color=(0, 0, 255))
     cv2.imwrite(os.path.join(args.outdir, "points_canvas.png"), canvas_pts)
 
-    """
-    整体缩放
-    """
-    # Resize image to long side = args.new_size
-    img_small, meta = resize_gray_long_side(img_gray, args.new_size)
-    print("img_small", img_small.shape)
-    y_t = np_to_torch(img_small).type(dtype)
-    cv2.imwrite(os.path.join(args.outdir, "img_small.png"), to_uint8(img_small))
-
-    # Scale points/pitch/angle to match resized image
-    scale = meta["scale"]
-    points_xy_s, pitch_s, angle_s = scale_points_pitch_angle(points_xy, pitch, angle, scale)
-
-    # now use img_small + points_xy_s + pitch_s (+ angle_s) downstream
-    H, W = img_small.shape
-    overlay_pts_s = SR._draw_points(img_small, points_xy_s, color=(0, 0, 255), r=1)
-    cv2.imwrite(os.path.join(args.outdir, "points_overlay_resized.png"), overlay_pts_s)
-
-    """
-    Estimate g with robust fallback
-    """
-    tmpl = SR.estimate_g_template(img_small, points_xy_s, pitch=pitch_s, patch_scale=args.patch_scale,
+    # 3) Estimate g with robust fallback
+    tmpl = SR.estimate_g_template(img_gray, points_xy, pitch=pitch, patch_scale=args.patch_scale,
                                   use_median=True, enforce_radial=True, max_patches=4000)
     g_np = tmpl.g.astype(np.float32)
     cv2.imwrite(os.path.join(args.outdir, 'g.png'), to_uint8(g_np))
@@ -450,16 +365,19 @@ def main():
 
     g_t = torch.from_numpy(g_np).to(device=device, dtype=torch.float32)[None, None, :, :]
     phi_t = torch.from_numpy(phi_np).to(device=device, dtype=torch.float32)[None, None, :, :]
-    pts_t = torch.from_numpy(points_xy_s).to(device=device, dtype=torch.float32)
+    pts_t = torch.from_numpy(points_xy).to(device=device, dtype=torch.float32)
     # sys.exit(0)
 
+    """
+    ##################################################################
+    DIP
+    """
 
-    """
     # DIP image generator
-    """
     input_depth = 8
     padh, padw = args.kernel_size[0] - 1, args.kernel_size[1] - 1
     net_input = get_noise(input_depth, 'noise', (H+padh, W+padw)).type(dtype)
+
     net = skip(input_depth, 1,
                num_channels_down=[128, 128, 128, 128, 128],
                num_channels_up=[128, 128, 128, 128, 128],
@@ -506,14 +424,14 @@ def main():
     # --- SR: precompute c_obs and mask (only from measured y) ---
     # 1) 让 phi 作用在 y 上，再在 core 点取样，得到 c_obs
     y_phi = torch_same_conv2d(y_t, phi_t)  # [1,1,H,W]
-    y_phi_np = y_phi.detach().cpu().numpy()[0, 0]  # [H,W]
-    cv2.imwrite(
-        os.path.join(args.outdir, "y_phi.png"),
-        to_uint8(y_phi_np)
-    )
+    # y_phi_np = y_phi.detach().cpu().numpy()[0, 0]  # [H,W]
+    # cv2.imwrite(
+    #     os.path.join(args.outdir, "y_phi.png"),
+    #     to_uint8(y_phi_np)
+    # )
     c_obs = point_sample_bilinear(y_phi, pts_t, H, W).detach()  # [M] 不参与梯度
-    print("pts_t", len(pts_t), pts_t)
-    print("c_obs", len(c_obs), c_obs)
+    # print("pts_t", len(pts_t), pts_t)
+    # print("c_obs", len(c_obs), c_obs)
 
     # 2) core mask：只在 core 区域做像素域约束（强烈建议）
     mask_t = build_core_mask_from_points(pts_t, g_t, (H, W), thr=0.3).detach()  # [1,1,H,W]
@@ -545,10 +463,7 @@ def main():
 
         # b_phi = out_y
         b_phi = torch_same_conv2d(out_y, phi_t)  # [1,1,H,W]
-
-        sigma = 0  # px, try 0.25~0.6
-        pts_use = pts_t + sigma * torch.randn_like(pts_t)
-
+        pts_use = pts_t
         # S: convolve with phi then index at points
         cv2.imwrite(os.path.join(args.outdir, "b_phi.png"), to_uint8(torch_to_np(b_phi).squeeze()))
         c_pred = point_sample_bilinear(b_phi, pts_use, H, W)  # [M]
@@ -579,7 +494,7 @@ def main():
         # B) pixel-domain loss ONLY on core mask (weak)
         #   只在 core 区域约束 y_fit ≈ y
         diff = y_fit - y_t # 先小，后期可增大到 0.1~0.2
-        loss_pix = (charbonnier(diff) ).sum() / (mask_t.sum() + 1e-8)
+        loss_pix = (charbonnier(diff) * mask_t).sum() / (mask_t.sum() + 1e-8)
 
         # def masked_norm(x, mask, eps=1e-6):
         #     m = mask
@@ -611,36 +526,21 @@ def main():
         # y_fit_dh = apply_fft_mask_torch(y_fit, dh_mask_t)
         # y_t_dh = apply_fft_mask_torch(y_t, dh_mask_t)
         # loss_dh = charbonnier(y_fit_dh - y_t_dh).mean()
-        def save_vis(path, x):
-            x = x.detach().cpu().float().squeeze()
-            lo = torch.quantile(x, 0.01)
-            hi = torch.quantile(x, 0.99)
-            x = (x - lo) / (hi - lo + 1e-8)
-            x = x.clamp(0, 1)
-            img8 = (x.numpy() * 255).astype("uint8")
-            cv2.imwrite(path, img8)
+
         def lowpass(x, k=9):
             # x: [1,1,H,W]
             return F.avg_pool2d(x, kernel_size=k, stride=1, padding=k // 2)
         y_fit_dh = apply_fft_mask_torch(y_fit, dh_mask_t)
         y_t_dh = apply_fft_mask_torch(y_t, dh_mask_t)
         loss_dh = 0
-        for k in [3, 5, 9, 15]:
+        for k in [5, 9, 15]:
             loss_dh += charbonnier(lowpass(y_fit_dh, k) - lowpass(y_t_dh, k)).mean()
-        # loss_dh /= 3
-        y_fit_dh_3 = lowpass(y_t_dh, k=3)
-        y_fit_dh_9 = lowpass(y_t_dh, k=9)
-        y_fit_dh_15 = lowpass(y_t_dh, k=15)
-        save_vis(os.path.join(args.outdir, "y_fit_dh_3.png"), y_fit_dh_3)
-        save_vis(os.path.join(args.outdir, "y_fit_dh_9.png"), y_fit_dh_9)
-        save_vis(os.path.join(args.outdir, "y_fit_dh_15.png"), y_fit_dh_15)
-
-        cv2.imwrite(os.path.join(args.outdir, "y_fit_dh.png"), to_uint8(torch_to_np(y_fit_dh).squeeze()))
+        loss_dh /= 3
         cv2.imwrite(os.path.join(args.outdir, "y_fit_dh.png"), to_uint8(torch_to_np(y_fit_dh).squeeze()))
         cv2.imwrite(os.path.join(args.outdir, "y_t_dh.png"), to_uint8(torch_to_np(y_t_dh).squeeze()))
 
         # total loss
-        total_loss = (0.1 * loss_c + 0.5 * loss_pix + 1 * loss_dh
+        total_loss = (0.1 * loss_c + 0.5 * loss_pix + 0.8 * loss_dh
                       + 1.0 * loss_tv + 0.0 * loss_k_m2 +
                       0.0 * k_phys_loss + 0.0 * loss_grad)
         total_loss.backward()
