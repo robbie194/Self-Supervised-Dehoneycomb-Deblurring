@@ -1361,12 +1361,14 @@ def build_core_mask(points_xy: np.ndarray,
 # -----------------------------
 
 def detect_points_xy(args: argparse.Namespace,
-                     img_gray: np.ndarray) -> Tuple[np.ndarray, np.ndarray, float, Optional[float], dict]:
+                     img_gray: np.ndarray, outdir=None) -> Tuple[np.ndarray, np.ndarray, float, Optional[float], dict]:
     """Run lattice detection and return (y, points_xy, pitch, angle, debug)."""
     H, W = img_gray.shape
     # Preprocess for FFT and response
     y = preprocess(img_gray)
-    cv2.imwrite(os.path.join(args.outdir, "y.png"), to_uint8(y))
+    if outdir is None:
+        outdir = args.outdir
+    cv2.imwrite(os.path.join(outdir, "y.png"), to_uint8(y))
 
     debug = {}
     points_xy = None
@@ -1389,13 +1391,13 @@ def detect_points_xy(args: argparse.Namespace,
         # Save FFT magnitude (log scaled)
         mag = np.log1p(np.abs(fft_mag)).astype(np.float32)
         mag = mag / (mag.max() + 1e-8)
-        cv2.imwrite(os.path.join(args.outdir, "fft_mag.png"), to_uint8(mag))
+        cv2.imwrite(os.path.join(outdir, "fft_mag.png"), to_uint8(mag))
 
         # Mark peaks on FFT image for inspection
         fft_bgr = cv2.cvtColor(to_uint8(mag), cv2.COLOR_GRAY2BGR)
         for (py, px) in peak_coords:
             cv2.circle(fft_bgr, (int(px), int(py)), 4, (0, 0, 255), 1)
-        cv2.imwrite(os.path.join(args.outdir, "fft_mag_peaks.png"), fft_bgr)
+        cv2.imwrite(os.path.join(outdir, "fft_mag_peaks.png"), fft_bgr)
 
         if (pitch_fft is not None):
             pitch = float(pitch_fft)
@@ -1403,7 +1405,7 @@ def detect_points_xy(args: argparse.Namespace,
             resp = dog_bandpass(y, sigma1=1.2, sigma2=4.0)
             resp = (resp - resp.min())
             resp = resp / (resp.max() + 1e-8)
-            cv2.imwrite(os.path.join(args.outdir, "response.png"), to_uint8(resp))
+            cv2.imwrite(os.path.join(outdir, "response.png"), to_uint8(resp))
 
             # If no reliable angle from FFT, search it in [0, 60°)
             if angle_fft is None:
@@ -1437,7 +1439,7 @@ def detect_points_xy(args: argparse.Namespace,
             sr = normalize01(np.clip(_local_norm(score_ring, k=31), 0.0, None))
             score = normalize01(0.9 * sb + 0.1 * sr)  # 0.7, 0.3 Image_20251130043828722_crop_1.png
 
-            cv2.imwrite(os.path.join(args.outdir, "fft_guided_score.png"), to_uint8(score))
+            cv2.imwrite(os.path.join(outdir, "fft_guided_score.png"), to_uint8(score))
 
             # Guided refinement: ensure one point per lattice site
             search_r = 0.5 * pitch
@@ -1475,7 +1477,7 @@ def detect_points_xy(args: argparse.Namespace,
             det = run_core_detection(img_gray)
             points_xy = det.points_xy
             pitch = float(det.pitch)
-            cv2.imwrite(os.path.join(args.outdir, "response.png"), to_uint8(det.response))
+            cv2.imwrite(os.path.join(outdir, "response.png"), to_uint8(det.response))
         debug["fallback_spatial"] = True
         angle = None
     else:

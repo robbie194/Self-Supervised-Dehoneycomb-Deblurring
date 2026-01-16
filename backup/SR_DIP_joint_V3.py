@@ -329,6 +329,7 @@ def main():
     img_size = imgs.shape
     H, W = img_size[1], img_size[2]
     print("tyf img_size", img_size)
+    print("tyf y_t", y_t.shape)
     img_gray = imgs[0]
     _, _, dh_mask_np = dehoneycomb_fft(
         img_gray,

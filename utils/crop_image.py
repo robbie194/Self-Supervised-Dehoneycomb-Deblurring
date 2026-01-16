@@ -27,7 +27,55 @@ from typing import Iterable, List, Tuple
 
 import cv2
 import numpy as np
+import os
+import cv2
+import numpy as np
+import tifffile
 
+
+def read_image_any(path: str, as_gray: bool = False) -> np.ndarray:
+    ext = os.path.splitext(path)[1].lower()
+
+    # ✅ tiff 用 tifffile，最稳
+    if ext in [".tif", ".tiff"]:
+        img = tifffile.imread(path)
+
+        # 多页情况：取第 1 页
+        # (N,H,W) -> (H,W)
+        if img.ndim == 3 and img.shape[0] < 10 and img.shape[1] > 100 and img.shape[2] > 100:
+            img = img[0]
+
+        # 有些 tiff 是 (C,H,W)，转成 (H,W,C)
+        if img.ndim == 3 and img.shape[0] in (1, 3) and img.shape[-1] not in (1, 3):
+            img = np.transpose(img, (1, 2, 0))
+
+        if as_gray and img.ndim == 3:
+            # RGB -> gray
+            img = (0.299 * img[..., 0] + 0.587 * img[..., 1] + 0.114 * img[..., 2]).astype(img.dtype)
+
+        return img
+
+    # ✅ 其他格式继续用 cv2
+    flag = cv2.IMREAD_GRAYSCALE if as_gray else cv2.IMREAD_COLOR
+    img = cv2.imread(path, flag)
+    if img is None:
+        raise FileNotFoundError(f"Cannot read image: {path}")
+    return img
+
+def to_uint8_vis(img: np.ndarray) -> np.ndarray:
+    """
+    把 uint16/float32 等转成可视化的 uint8，用于 cv2.imwrite / debug保存
+    """
+    if img.dtype == np.uint8:
+        return img
+
+    x = img.astype(np.float32)
+    # 归一化到 0~255
+    x = x - x.min()
+    if x.max() > 0:
+        x = x / x.max()
+    x = (x * 255.0).clip(0, 255).astype(np.uint8)
+    return x
 
 def crop_patches_from_image(image_path: str,
                             centers: Iterable[Tuple[float, float]],
@@ -36,10 +84,13 @@ def crop_patches_from_image(image_path: str,
                             pad_mode: str = 'replicate') -> List[str]:
     os.makedirs(outdir, exist_ok=True)
 
-    imread_flag = cv2.IMREAD_GRAYSCALE if as_gray else cv2.IMREAD_COLOR
-    img = cv2.imread(image_path, imread_flag)
+    # imread_flag = cv2.IMREAD_GRAYSCALE if as_gray else cv2.IMREAD_COLOR
+    # img = cv2.imread(image_path, imread_flag)
+
+    img = read_image_any(image_path, as_gray=as_gray)
     if img is None:
         raise FileNotFoundError(f"Cannot read image: {image_path}")
+    print("img dtype:", img.dtype, "shape:", img.shape, "min/max:", img.min(), img.max())
 
     H, W = img.shape[:2]
 
@@ -94,7 +145,8 @@ def crop_patches_from_image(image_path: str,
                 )
 
         out_path = os.path.join(outdir, f"{prefix}_{i:04d}.png")
-        cv2.imwrite(out_path, patch)
+        # cv2.imwrite(out_path, patch)
+        cv2.imwrite(out_path, to_uint8_vis(patch))
         saved_paths.append(out_path)
 
     return saved_paths
@@ -143,17 +195,26 @@ def load_centers_file(path: str) -> List[Tuple[float, float]]:
                 pass
     return centers
 
+# Image_20251130043635834.bmp default='2770, 1900' vertical
+# Image_20251130043635834.bmp default='3400, 1150' horizon
+
+# Image_20251130043817874.bmp default='2770, 1900' vertical
+# Image_20251130043817874.bmp default='3330, 1180' horizon
+
+# Image_20251130045214376.bmp  default='2030, 1580'   1500
+# Image_20251130045214376.bmp  default='2030, 1580'   1500
+
 
 def main():
     parser = argparse.ArgumentParser(description="Crop patches around specified centers and save.")
     parser.add_argument('--image', type=str,
-                        default='../datasets/fibre/Image_20251130054400511.bmp',
+                        default='../datasets/fibre/Image_20251130045214376.bmp',
                         help='Path to source image')
-    parser.add_argument('--centers', type=str, default='1720, 1550', # 左右， 上下
+    parser.add_argument('--centers', type=str, default='1400, 1100', # 左右， 上下
                         help='Inline centers: "x,y; x,y; ..." or "x y; ..."')
     parser.add_argument('--centers_file', type=str, default='',
                         help='Text file with one coordinate per line: "x y" or "x,y"')
-    parser.add_argument('--patch_size', type=str, default='400, 400',
+    parser.add_argument('--patch_size', type=str, default='800, 800',
                         help='Patch size: int (e.g. 41) or "W,H"')
     parser.add_argument('--outdir', type=str, default='',
                         help='Output directory; default is the image directory')
