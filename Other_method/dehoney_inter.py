@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 from scipy.interpolate import LinearNDInterpolator, NearestNDInterpolator
 
+import SR_model as SR
 
 def ensure_dir(path: str) -> None:
     os.makedirs(path, exist_ok=True)
@@ -69,15 +70,48 @@ def draw_points(img_gray: np.ndarray, points_xy: np.ndarray, radius: int = 2) ->
     return vis
 
 
-def pick_image(data_dir: str, name: str) -> str:
-    if name:
-        return os.path.join(data_dir, name)
+def list_images(data_dir: str) -> list:
     exts = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff")
     files = [f for f in os.listdir(data_dir) if f.lower().endswith(exts)]
-    if not files:
-        raise FileNotFoundError(f"No image files found in {data_dir}")
     files.sort()
-    return os.path.join(data_dir, files[0])
+    return [os.path.join(data_dir, f) for f in files]
+
+
+def process_one(args,
+                img_path: str,
+                outdir: str,
+                blur_sigma: float,
+                min_dist: int,
+                peak_percentile: float,
+                sample_on_blur: bool) -> None:
+    img = read_gray(img_path)
+    # img = normalize01(img)
+
+    _, points_xy, pitch, angle, debug = SR.detect_points_xy(args, img, outdir)
+
+    img_blur = cv2.GaussianBlur(img, (0, 0), sigmaX=blur_sigma, sigmaY=blur_sigma)
+    # pts = detect_peaks(img_blur, min_dist=min_dist, peak_percentile=peak_percentile)
+    pts = points_xy
+    if pts.shape[0] < 3:
+        out = img.copy()
+    else:
+        ys = pts[:, 1].round().astype(np.int32)
+        xs = pts[:, 0].round().astype(np.int32)
+        ys = np.clip(ys, 0, img.shape[0] - 1)
+        xs = np.clip(xs, 0, img.shape[1] - 1)
+        if sample_on_blur:
+            vals = img_blur[ys, xs]
+        else:
+            vals = img[ys, xs]
+        out = triangulate_interpolate(img.shape, pts, vals)
+        # out = normalize01(out)
+
+    stem = os.path.splitext(os.path.basename(img_path))[0]
+    out_path = os.path.join(outdir, f"{stem}_dehoney_inter.png")
+    vis_path = os.path.join(outdir, f"{stem}_points.png")
+    cv2.imwrite(out_path, to_uint8(out))
+    cv2.imwrite(vis_path, draw_points(img, pts))
+    print(f"Saved: {out_path}")
 
 
 def main() -> None:
@@ -87,7 +121,7 @@ def main() -> None:
                         help="input image folder")
     parser.add_argument("--image", type=str, default="",
                         help="image filename (empty -> first image in folder)")
-    parser.add_argument("--outdir", type=str, default="output",
+    parser.add_argument("--outdir", type=str, default="output_inter",
                         help="output directory")
     parser.add_argument("--blur_sigma", type=float, default=1.0,
                         help="Gaussian blur sigma for peak detection")
@@ -97,35 +131,36 @@ def main() -> None:
                         help="peak threshold percentile")
     parser.add_argument("--sample_on_blur", action="store_true",
                         help="sample values from blurred image (default: original)")
+
+    # Detection mode and FFT params
+    parser.add_argument("--detect_mode", type=str, default="fft", choices=["fft", "spatial"],
+                        help="Use frequency-domain lattice detection (fft) or local-spatial peaks (spatial)")
+    parser.add_argument("--fft_topk", type=int, default=12, help="Top-K FFT peaks to consider")
+    parser.add_argument("--fft_minrad_frac", type=float, default=0.05, help="Min radius fraction for FFT annulus mask")
+    parser.add_argument("--fft_maxrad_frac", type=float, default=0.45, help="Max radius fraction for FFT annulus mask")
+    parser.add_argument("--fft_peak_sep", type=int, default=8, help="Minimum pixel separation between FFT peaks")
+    parser.add_argument("--offset_steps", type=int, default=20, help="Grid search steps for lattice offset optimization")
+
     args = parser.parse_args()
 
     ensure_dir(args.outdir)
-    img_path = pick_image(args.data_dir, args.image)
-    img = read_gray(img_path)
-    # img = normalize01(img)
-
-    img_blur = cv2.GaussianBlur(img, (0, 0), sigmaX=args.blur_sigma, sigmaY=args.blur_sigma)
-    pts = detect_peaks(img_blur, min_dist=args.min_dist, peak_percentile=args.peak_percentile)
-    if pts.shape[0] < 3:
-        out = img.copy()
+    if args.image:
+        img_paths = [os.path.join(args.data_dir, args.image)]
     else:
-        ys = pts[:, 1].round().astype(np.int32)
-        xs = pts[:, 0].round().astype(np.int32)
-        ys = np.clip(ys, 0, img.shape[0] - 1)
-        xs = np.clip(xs, 0, img.shape[1] - 1)
-        if args.sample_on_blur:
-            vals = img_blur[ys, xs]
-        else:
-            vals = img[ys, xs]
-        out = triangulate_interpolate(img.shape, pts, vals)
-        # out = normalize01(out)
+        img_paths = list_images(args.data_dir)
+    if not img_paths:
+        raise FileNotFoundError(f"No image files found in {args.data_dir}")
 
-    stem = os.path.splitext(os.path.basename(img_path))[0]
-    out_path = os.path.join(args.outdir, f"{stem}_dehoney_inter.png")
-    vis_path = os.path.join(args.outdir, f"{stem}_points.png")
-    cv2.imwrite(out_path, to_uint8(out))
-    cv2.imwrite(vis_path, draw_points(img, pts))
-    print(f"Saved: {out_path}")
+    for img_path in img_paths:
+        process_one(
+            args,
+            img_path,
+            args.outdir,
+            blur_sigma=args.blur_sigma,
+            min_dist=args.min_dist,
+            peak_percentile=args.peak_percentile,
+            sample_on_blur=args.sample_on_blur,
+        )
 
 
 if __name__ == "__main__":
