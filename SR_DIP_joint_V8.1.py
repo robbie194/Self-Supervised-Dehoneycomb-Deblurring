@@ -625,8 +625,8 @@ def main():
                         help='image filename (same as SR_model)')
 
     parser.add_argument('--outdir', type=str, default='results/fibre_compare', help='output directory')
-    parser.add_argument('--num_iter', type=int, default=400)
-    parser.add_argument('--kernel_size', type=int, nargs=2, default=[25, 25])
+    parser.add_argument('--num_iter', type=int, default=800)
+    parser.add_argument('--kernel_size', type=int, nargs=2, default=[19, 19])
     parser.add_argument('--new_size', type=int, default=200, help='new_size long side rescale')
     parser.add_argument('--save_frequency', type=int, default=100)
     parser.add_argument('--tv_weight', type=float, default=1e-6)
