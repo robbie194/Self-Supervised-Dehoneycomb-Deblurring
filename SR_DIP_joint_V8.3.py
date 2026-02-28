@@ -537,7 +537,8 @@ def do_patch(img_gray, sub_dir, patch_size, args, dtype, device):
         out_y = nn.functional.conv2d(out_x, k_free, padding=0, bias=None)
 
         # out_phi = out_y
-        out_phi = torch_same_conv2d(out_y, phi_t)  # [1,1,H,W]
+        # out_phi = torch_same_conv2d(out_y, phi_t)  # [1,1,H,W]
+        out_phi = out_y
         cv2.imwrite(os.path.join(outdir, "out_phi.png"), to_uint8(torch_to_np(out_phi).squeeze()))
 
         sigma = 0  # px, try 0.25~0.6
@@ -557,12 +558,15 @@ def do_patch(img_gray, sub_dir, patch_size, args, dtype, device):
 
         # --- Loss design ---
         # A) sampling-domain loss: match core measurements
+        # 高斯模糊后在采样位置的数值 =  预测结果卷积模糊后采样位置结果
         loss_c = charbonnier(robust_norm(c_pred) - robust_norm(c_obs)).mean()
 
         # B) 只在 core 区域约束 y_fit ≈ y
+        # 原始采集到的蜂窝图 = 渲染后卷积后蜂窝图
         loss_pix = (charbonnier(y_fit - y_t) * mask_t).sum() / (mask_t.sum() + 1e-8)
 
         # C) dehoneycomb-domain loss
+        # 原始采集到的蜂窝图,高斯滤波 = 渲染后卷积后蜂窝图,高斯滤波
         def lowpass(x, k=9):
             # x: [1,1,H,W]
             return F.avg_pool2d(x, kernel_size=k, stride=1, padding=k // 2)
@@ -583,6 +587,7 @@ def do_patch(img_gray, sub_dir, patch_size, args, dtype, device):
         # total loss
         total_loss = (0.1 * loss_c + 0.5 * loss_pix + 1.5 * loss_dh
                       + 1.0 * loss_tv)
+
         total_loss.backward()
         optimizer.step()
 
@@ -660,13 +665,13 @@ def main():
     # 开始裁切
     patch_size = 800  # 你想要的小图尺寸
     overlap = 256  # 重叠像素，按需求调（例如 0 / 32 / 64 / 128）
-    save_dir = "/debug_crops"
+    save_dir = "debug_crops"
 
     patches, coords, fnames = sliding_crop_and_save(
         imgs=imgs,
         patch_size=patch_size,
         overlap=overlap,
-        save_dir=args.outdir + save_dir,
+        save_dir=str(os.path.join(args.outdir, save_dir)),
         prefix="crop",
     )
     print(f"Saved {len(patches)} patches to {save_dir}")
@@ -688,6 +693,7 @@ def main():
             print("patch.shape[0] !=3")
             img_gray = patch  # (H,W)
         sub_dir = os.path.splitext(fnames[i])[0]
+        sub_dir = save_dir
         do_patch(img_gray, sub_dir, patch_size, args, dtype, device)
         print("Finished -------------------------", i, sub_dir)
         break
