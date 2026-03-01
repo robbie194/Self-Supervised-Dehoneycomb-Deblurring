@@ -117,7 +117,7 @@ def process_one(args,
 def main() -> None:
     parser = argparse.ArgumentParser(description="Dehoneycomb via triangle interpolation (LinearNDInterpolator).")
     parser.add_argument("--data_dir", type=str,
-                        default="data",
+                        default="../data",
                         help="input image folder")
     parser.add_argument("--image", type=str, default="",
                         help="image filename (empty -> first image in folder)")

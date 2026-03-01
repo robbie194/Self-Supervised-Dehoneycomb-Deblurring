@@ -585,7 +585,7 @@ def do_patch(img_gray, sub_dir, patch_size, args, dtype, device):
         loss_tv = tv_loss(x_crop)
 
         # total loss
-        total_loss = (0.1 * loss_c + 0.5 * loss_pix + 1.5 * loss_dh
+        total_loss = (0.1 * loss_c + 0.5 * loss_pix + 0.8 * loss_dh
                       + 1.0 * loss_tv)
 
         total_loss.backward()
@@ -629,7 +629,7 @@ def main():
     parser.add_argument('--data_path', type=str, default='datasets/fibre/', help='folder of input image (same as SR_model)')
 
     parser.add_argument('--image', type=str,
-                        default='Image_20251130045214376_crop_2.png',
+                        default='others_0_000.png',
                         help='image filename (same as SR_model)')
 
 
@@ -663,7 +663,7 @@ def main():
     print("tyf img_size", imgs.shape)  # (C,H,W)
 
     # 开始裁切
-    patch_size = 800  # 你想要的小图尺寸
+    patch_size = 600  # 你想要的小图尺寸
     overlap = 256  # 重叠像素，按需求调（例如 0 / 32 / 64 / 128）
     save_dir = "debug_crops"
 

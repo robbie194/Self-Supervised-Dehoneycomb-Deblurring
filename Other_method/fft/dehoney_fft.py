@@ -157,7 +157,7 @@ def main() -> None:
                         help='input image folder')
     parser.add_argument('--image', type=str, default='',
                         help='image filename (empty -> process all images)')
-    parser.add_argument('--outdir', type=str, default='output_fft', help='output directory')
+    parser.add_argument('--outdir', type=str, default='./fft/output_fft', help='output directory')
     parser.add_argument('--rmin_frac', type=float, default=0.05, help='min radius fraction for ring search')
     parser.add_argument('--rmax_frac', type=float, default=0.45, help='max radius fraction for ring search')
     parser.add_argument('--fc_scale', type=float, default=0.4, help='fc = fc_scale * fcomb')

@@ -289,16 +289,16 @@ def main():
     parser.add_argument('--data_path', type=str, default='datasets/fibre/', help='folder of input image (same as SR_model)')
 
     parser.add_argument('--image', type=str,
-                        default='Image_20251130054400511_crop_2.png',
+                        default='Image_20251130053749926_crop_4.png',
                         help='image filename (same as SR_model)')
 
     # parser.add_argument('--image', type=str,
     #                     default='00000000_350000.bmp',
     #                     help='image filename (same as SR_model)')
 
-    parser.add_argument('--outdir', type=str, default='results/fibre_joint', help='output directory')
-    parser.add_argument('--num_iter', type=int, default=400)
-    parser.add_argument('--kernel_size', type=int, nargs=2, default=[31, 31])
+    parser.add_argument('--outdir', type=str, default='results/fibre_joint_v3', help='output directory')
+    parser.add_argument('--num_iter', type=int, default=500)
+    parser.add_argument('--kernel_size', type=int, nargs=2, default=[21, 21])
     parser.add_argument('--new_size', type=int, default=200, help='new_size long side rescale')
     parser.add_argument('--save_frequency', type=int, default=100)
     parser.add_argument('--tv_weight', type=float, default=1e-6)
