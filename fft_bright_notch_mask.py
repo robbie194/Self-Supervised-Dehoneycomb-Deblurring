@@ -180,13 +180,25 @@ def main() -> None:
         smooth_mask_sigma=args.smooth_mask_sigma,
     )
 
+    # Apply mask in frequency domain and reconstruct in spatial domain.
+    img_n = normalize01(img)
+    f = np.fft.fftshift(np.fft.fft2(img_n))
+    f_masked = f * mask
+    fft_log_masked = np.log1p(np.abs(f_masked)).astype(np.float32)
+    img_rec = np.fft.ifft2(np.fft.ifftshift(f_masked))
+    img_rec = np.real(img_rec).astype(np.float32)
+    img_rec = normalize01(img_rec)
+
     stem = os.path.splitext(os.path.basename(args.image))[0]
     cv2.imwrite(os.path.join(args.outdir, f"{stem}_input.png"), to_uint8(img))
     cv2.imwrite(os.path.join(args.outdir, f"{stem}_fft_log.png"), to_uint8(fft_log))
+    cv2.imwrite(os.path.join(args.outdir, f"{stem}_fft_log_masked.png"), to_uint8(fft_log_masked))
     cv2.imwrite(os.path.join(args.outdir, f"{stem}_peak_map.png"), (peak_map * 255).astype(np.uint8))
     cv2.imwrite(os.path.join(args.outdir, f"{stem}_ring_map.png"), (ring_map * 255).astype(np.uint8))
     cv2.imwrite(os.path.join(args.outdir, f"{stem}_mask.png"), (mask * 255).astype(np.uint8))
+    cv2.imwrite(os.path.join(args.outdir, f"{stem}_recon.png"), to_uint8(img_rec))
     np.save(os.path.join(args.outdir, f"{stem}_mask.npy"), mask.astype(np.float32))
+    np.save(os.path.join(args.outdir, f"{stem}_recon.npy"), img_rec.astype(np.float32))
     print(f"Saved mask and debug maps to {args.outdir}")
 
 
