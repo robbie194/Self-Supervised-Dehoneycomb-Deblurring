@@ -440,14 +440,14 @@ def do_patch(img_gray, sub_dir, patch_size, args, dtype, device):
     outdir = str(os.path.join(args.outdir, sub_dir))
     os.makedirs(outdir, exist_ok=True)
     print("outdir", outdir)
+    cv2.imwrite(os.path.join(outdir, "img_gray.png"), img_gray*255)
 
     y_t = patch_to_y_t(img_gray, dtype=dtype, device=device)
     print("tyf y_t", y_t.shape)
-
     H, W = patch_size, patch_size
 
     # 得到去蜂窝之后的伪GT
-    _, _, dh_mask_np = dehoneycomb_fft(
+    dh_out_np, dh_mag_np, dh_mask_np = dehoneycomb_fft(
         img_gray,
         rmin_frac=0.05,
         rmax_frac=0.45,
@@ -455,8 +455,15 @@ def do_patch(img_gray, sub_dir, patch_size, args, dtype, device):
         mask_sigma=10.0,
         baseline_sigma=15.0,
     )
-    dh_mask_t = torch.from_numpy(dh_mask_np).to(device=device, dtype=torch.float32)
 
+    cv2.imwrite(os.path.join(outdir, 'input.png'), to_uint8(img_gray))
+    cv2.imwrite(os.path.join(outdir, 'dh_mag_np.png'), to_uint8(np.log1p(dh_mag_np)))
+    cv2.imwrite(os.path.join(outdir, 'dh_mask_np.png'), to_uint8(dh_mask_np))
+    cv2.imwrite(os.path.join(outdir, 'dh_out_np.png'), to_uint8(dh_out_np))
+
+    sys.exit()
+
+    dh_mask_t = torch.from_numpy(dh_mask_np).to(device=device, dtype=torch.float32)
     # Detect core
     _, points_xy, pitch, angle, debug = SR.detect_points_xy(args, img_gray, outdir)
     # Save detection overlays
@@ -629,7 +636,7 @@ def main():
     parser.add_argument('--data_path', type=str, default='datasets/fibre/', help='folder of input image (same as SR_model)')
 
     parser.add_argument('--image', type=str,
-                        default='others_0_000.png',
+                        default='Image_20251130053749926_crop_4.png',
                         help='image filename (same as SR_model)')
 
 
@@ -663,7 +670,7 @@ def main():
     print("tyf img_size", imgs.shape)  # (C,H,W)
 
     # 开始裁切
-    patch_size = 600  # 你想要的小图尺寸
+    patch_size = 400  # 你想要的小图尺寸
     overlap = 256  # 重叠像素，按需求调（例如 0 / 32 / 64 / 128）
     save_dir = "debug_crops"
 
