@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 
 
+
 def ensure_dir(path: str) -> None:
     os.makedirs(path, exist_ok=True)
 
@@ -111,6 +112,7 @@ def build_bright_notch_mask(
     p_mu = float(prof_band[rmin:rmax + 1].mean())
     p_sd = float(prof_band[rmin:rmax + 1].std()) + 1e-8
     ring_thr = p_mu + ring_sigma_thresh * p_sd
+    print("ring_thr", ring_thr)
 
     ring_map = np.zeros((h, w), dtype=np.uint8)
     ring_r = np.where(prof_band >= ring_thr)[0]
@@ -154,12 +156,13 @@ def main() -> None:
 
     parser.add_argument("--outdir", type=str, default="results/fft_notch_mask", help="Output directory.")
     parser.add_argument("--rmin_frac", type=float, default=0.03)
-    parser.add_argument("--rmax_frac", type=float, default=0.48)
+    parser.add_argument("--rmax_frac", type=float, default=0.58)
     parser.add_argument("--peak_sigma_thresh", type=float, default=2.0)
-    parser.add_argument("--ring_sigma_thresh", type=float, default=1.0)
+
+    parser.add_argument("--ring_sigma_thresh", type=float, default=2.2)
     parser.add_argument("--notch_radius", type=int, default=3)
-    parser.add_argument("--ring_width", type=int, default=6)
-    parser.add_argument("--extra_dilate", type=int, default=1)
+    parser.add_argument("--ring_width", type=int, default=1)
+    parser.add_argument("--extra_dilate", type=int, default=0)
     parser.add_argument("--keep_dc_radius", type=int, default=6)
     parser.add_argument("--smooth_mask_sigma", type=float, default=0.0)
     args = parser.parse_args()
@@ -188,8 +191,49 @@ def main() -> None:
     img_rec = np.fft.ifft2(np.fft.ifftshift(f_masked))
     img_rec = np.real(img_rec).astype(np.float32)
     img_rec = normalize01(img_rec)
-
     stem = os.path.splitext(os.path.basename(args.image))[0]
+
+    # 1D radial profile for easy ring-radius inspection
+    prof = radial_profile(fft_log)
+    h, w = fft_log.shape
+    rmin = max(2, int(args.rmin_frac * min(h, w)))
+    rmax = min(int(args.rmax_frac * min(h, w)), len(prof) - 1)
+    prof_smooth = smooth_1d(prof, sigma=2.5)
+    band = prof_smooth[rmin:rmax + 1]
+    ring_thr = float(band.mean() + args.ring_sigma_thresh * (band.std() + 1e-8)) if band.size > 0 else 0.0
+    ring_r = np.where(prof_smooth >= ring_thr)[0]
+    ring_r = ring_r[(ring_r >= rmin) & (ring_r <= rmax)]
+
+    # Save profile data and plot
+    radius = np.arange(len(prof), dtype=np.float32)
+    np.save(os.path.join(args.outdir, f"{stem}_radial_radius.npy"), radius)
+    np.save(os.path.join(args.outdir, f"{stem}_radial_profile.npy"), prof_smooth.astype(np.float32))
+    csv_path = os.path.join(args.outdir, f"{stem}_radial_profile.csv")
+    with open(csv_path, "w", encoding="utf-8") as fcsv:
+        fcsv.write("radius,radial_mean\n")
+        for r, v in zip(radius, prof_smooth):
+            fcsv.write(f"{int(r)},{float(v):.8f}\n")
+
+    try:
+        import matplotlib.pyplot as plt
+
+        plt.figure(figsize=(10, 4))
+        plt.plot(radius, prof_smooth, linewidth=1.5, label="radial mean")
+        plt.axvline(rmin, linestyle="--", linewidth=1.0, label="rmin")
+        plt.axvline(rmax, linestyle="--", linewidth=1.0, label="rmax")
+        plt.axhline(ring_thr, linestyle=":", linewidth=1.0, label="ring thr")
+        if ring_r.size > 0:
+            plt.scatter(ring_r, prof_smooth[ring_r], s=10, label="ring radii")
+        plt.xlabel("radius (pixel)")
+        plt.ylabel("radial average of log FFT")
+        plt.title("Radial Profile for Bright Ring Detection")
+        plt.legend(loc="upper right")
+        plt.tight_layout()
+        plt.savefig(os.path.join(args.outdir, f"{stem}_radial_profile.png"), dpi=140)
+        plt.close()
+    except Exception as e:
+        print(f"[Warn] Failed to save profile plot: {e}")
+
     cv2.imwrite(os.path.join(args.outdir, f"{stem}_input.png"), to_uint8(img))
     cv2.imwrite(os.path.join(args.outdir, f"{stem}_fft_log.png"), to_uint8(fft_log))
     cv2.imwrite(os.path.join(args.outdir, f"{stem}_fft_log_masked.png"), to_uint8(fft_log_masked))

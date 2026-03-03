@@ -3,7 +3,7 @@
   <component name="VcsDirectoryMappings">
     <mapping directory="" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/Other_method/Notch-Filter-for-Image-Processing" vcs="Git" />
-    <mapping directory="$PROJECT_DIR$/Other_method/deep-image-prior" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/Other_method/pytorch-noise2void" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/deep-image-prior" vcs="Git" />
   </component>
 </project>

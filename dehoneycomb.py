@@ -89,6 +89,61 @@ def build_soft_lowpass(shape_hw: Tuple[int, int],
     return np.clip(mask, 0.0, 1.0).astype(np.float32)
 
 
+def save_radial_curve_plot(profile: np.ndarray,
+                           out_path: str,
+                           rmin: int,
+                           rmax: int,
+                           peak_r: Optional[int] = None) -> None:
+    """Save a near-square radial profile plot using OpenCV."""
+    canvas = np.full((720, 720, 3), 255, dtype=np.uint8)
+    left, right = 70, 30
+    top, bottom = 40, 70
+    w = canvas.shape[1] - left - right
+    h = canvas.shape[0] - top - bottom
+
+    prof = profile.astype(np.float32)
+    pmin, pmax = float(np.min(prof)), float(np.max(prof))
+    if pmax - pmin < 1e-8:
+        pmax = pmin + 1e-8
+
+    xs = np.arange(len(prof), dtype=np.float32)
+    x_scale = (w - 1) / max(1, len(prof) - 1)
+    ys = (prof - pmin) / (pmax - pmin)
+    ys = top + (h - 1) - ys * (h - 1)
+    xs = left + xs * x_scale
+    pts = np.stack([xs, ys], axis=1).astype(np.int32)
+
+    # Axes
+    cv2.rectangle(canvas, (left, top), (left + w, top + h), (220, 220, 220), 1)
+    cv2.line(canvas, (left, top + h), (left + w, top + h), (0, 0, 0), 1)
+    cv2.line(canvas, (left, top), (left, top + h), (0, 0, 0), 1)
+
+    # Curve
+    cv2.polylines(canvas, [pts], False, (30, 30, 200), 2, lineType=cv2.LINE_AA)
+
+    # Mark rmin/rmax region
+    rmin_x = int(left + np.clip(rmin, 0, len(prof) - 1) * x_scale)
+    rmax_x = int(left + np.clip(rmax, 0, len(prof) - 1) * x_scale)
+    cv2.line(canvas, (rmin_x, top), (rmin_x, top + h), (0, 180, 0), 1)
+    cv2.line(canvas, (rmax_x, top), (rmax_x, top + h), (0, 180, 0), 1)
+
+    if peak_r is not None and 0 <= peak_r < len(prof):
+        peak_x = int(left + peak_r * x_scale)
+        peak_y = int(top + (h - 1) - ((prof[peak_r] - pmin) / (pmax - pmin)) * (h - 1))
+        cv2.circle(canvas, (peak_x, peak_y), 4, (0, 0, 255), -1, lineType=cv2.LINE_AA)
+        cv2.line(canvas, (peak_x, top), (peak_x, top + h), (0, 0, 255), 1)
+        cv2.putText(canvas, f"peak r={peak_r}", (peak_x + 8, max(top + 20, peak_y - 8)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 255), 1, cv2.LINE_AA)
+
+    cv2.putText(canvas, "Radial Mean Curve of FFT(log amplitude)", (70, 24),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.65, (30, 30, 30), 1, cv2.LINE_AA)
+    cv2.putText(canvas, "radius (pixel)", (left + w // 2 - 60, canvas.shape[0] - 18),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.55, (30, 30, 30), 1, cv2.LINE_AA)
+    cv2.putText(canvas, "mean", (10, top + h // 2),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.55, (30, 30, 30), 1, cv2.LINE_AA)
+    cv2.imwrite(out_path, canvas)
+
+
 def dehoneycomb_fft(img_gray: np.ndarray,
                     rmin_frac: float = 0.05,
                     rmax_frac: float = 0.45,
@@ -154,6 +209,18 @@ def main() -> None:
     cv2.imwrite(os.path.join(args.outdir, 'fft_mag.png'), to_uint8(np.log1p(mag)))
     cv2.imwrite(os.path.join(args.outdir, 'mask.png'), to_uint8(mask))
     cv2.imwrite(os.path.join(args.outdir, 'dehoneycomb.png'), to_uint8(out))
+
+    # Save radial curve for radius inspection.
+    fft_log = np.log1p(mag).astype(np.float32)
+    prof_raw = radial_profile(fft_log)
+    prof_smooth = smooth_1d(prof_raw, sigma=2.5)
+    rmin = max(2, int(args.rmin_frac * min(img_gray.shape[0], img_gray.shape[1])))
+    rmax = min(int(args.rmax_frac * min(img_gray.shape[0], img_gray.shape[1])), len(prof_smooth) - 1)
+    seg = prof_smooth[rmin:rmax + 1] if rmax >= rmin else np.array([], dtype=np.float32)
+    peak_r = int(rmin + np.argmax(seg)) if seg.size > 0 else None
+    np.save(os.path.join(args.outdir, 'radial_profile.npy'), prof_smooth.astype(np.float32))
+    save_radial_curve_plot(prof_smooth, os.path.join(args.outdir, 'radial_profile.png'),
+                           rmin=rmin, rmax=rmax, peak_r=peak_r)
     print(f"Saved results to {args.outdir}")
 
 
