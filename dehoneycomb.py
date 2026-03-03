@@ -94,8 +94,8 @@ def save_radial_curve_plot(profile: np.ndarray,
                            rmin: int,
                            rmax: int,
                            peak_r: Optional[int] = None) -> None:
-    """Save a near-square radial profile plot using OpenCV."""
-    canvas = np.full((720, 720, 3), 255, dtype=np.uint8)
+    """Save radial profile plot using OpenCV (width ~= 2 * height)."""
+    canvas = np.full((600, 1200, 3), 255, dtype=np.uint8)
     left, right = 70, 30
     top, bottom = 40, 70
     w = canvas.shape[1] - left - right

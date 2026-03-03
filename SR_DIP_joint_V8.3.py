@@ -557,7 +557,6 @@ def do_patch(img_gray, sub_dir, patch_size, args, dtype, device):
     c_obs_map = render_sparse_values_on_white(pts_t, c_obs, (H, W), radius=3)
     cv2.imwrite(os.path.join(outdir, "c_obs_map.png"), c_obs_map)
     mask_t = build_core_mask_from_points(pts_t, g_t, (H, W), thr=0.3).detach()  # for loss B
-    cv2.imwrite(os.path.join(outdir, "mask_t.png"), to_uint8(torch_to_np(mask_t).squeeze()))
 
 
     # sys.exit()
@@ -609,16 +608,20 @@ def do_patch(img_gray, sub_dir, patch_size, args, dtype, device):
 
         # C) dehoneycomb-domain loss
         # 原始采集到的蜂窝图,高斯滤波 = 渲染后卷积后蜂窝图,高斯滤波
-        def lowpass(x, k=9):
-            # x: [1,1,H,W]
-            return F.avg_pool2d(x, kernel_size=k, stride=1, padding=k // 2)
+        # def lowpass(x, k=9):
+        #     # x: [1,1,H,W]
+        #     return F.avg_pool2d(x, kernel_size=k, stride=1, padding=k // 2)
 
         y_fit_dh = apply_fft_mask_torch(y_fit, dh_mask_t)
         y_t_dh = apply_fft_mask_torch(y_t, dh_mask_t)
-        loss_dh = 0
-        for k in [5, 9, 15]:
-            loss_dh += charbonnier(lowpass(y_fit_dh, k) - lowpass(y_t_dh, k)).mean()
-        loss_dh /= 3
+
+        # loss_dh = 0
+        # for k in [5, 9, 15]:
+        #     loss_dh += charbonnier(lowpass(y_fit_dh, k) - lowpass(y_t_dh, k)).mean()
+        # loss_dh /= 3
+
+        loss_dh = charbonnier(y_fit_dh - y_t_dh).mean()
+
         cv2.imwrite(os.path.join(outdir, "y_fit_dh.png"), to_uint8(torch_to_np(y_fit_dh).squeeze()))
         cv2.imwrite(os.path.join(outdir, "y_t_dh.png"), to_uint8(torch_to_np(y_t_dh).squeeze()))
 
