@@ -489,7 +489,7 @@ def do_patch(img_gray, sub_dir, patch_size, args, dtype, device):
     cv2.imwrite(os.path.join(outdir, 'dh_mask_np.png'), to_uint8(dh_mask_np))
     cv2.imwrite(os.path.join(outdir, 'dh_out_np.png'), to_uint8(dh_out_np))
 
-    sys.exit()
+
 
     dh_mask_t = torch.from_numpy(dh_mask_np).to(device=device, dtype=torch.float32)
     # Detect core
@@ -554,10 +554,13 @@ def do_patch(img_gray, sub_dir, patch_size, args, dtype, device):
 
     y_phi = torch_same_conv2d(y_t, phi_t)  # [1,1,H,W]
     c_obs = point_sample_bilinear(y_phi, pts_t, H, W).detach()  # [M] 不参与梯度, GT, for loss A
-    c_obs_map = render_sparse_values_on_white(pts_t, c_obs, (H, W), radius=2)
+    c_obs_map = render_sparse_values_on_white(pts_t, c_obs, (H, W), radius=3)
     cv2.imwrite(os.path.join(outdir, "c_obs_map.png"), c_obs_map)
     mask_t = build_core_mask_from_points(pts_t, g_t, (H, W), thr=0.3).detach()  # for loss B
+    cv2.imwrite(os.path.join(outdir, "mask_t.png"), to_uint8(torch_to_np(mask_t).squeeze()))
 
+
+    # sys.exit()
     for step in tqdm(range(args.num_iter)):
         # input regularization
         net_input = net_input_saved + reg_noise_std * torch.zeros(net_input_saved.shape).type_as(
@@ -583,7 +586,7 @@ def do_patch(img_gray, sub_dir, patch_size, args, dtype, device):
 
         # S: convolve with phi then index at points
         c_pred = point_sample_bilinear(out_phi, pts_use, H, W)  # [M]
-        c_pred_map = render_sparse_values_on_white(pts_use, c_pred, (H, W), radius=2)
+        c_pred_map = render_sparse_values_on_white(pts_use, c_pred, (H, W), radius=3)
         cv2.imwrite(os.path.join(outdir, "c_pred_map.png"), c_pred_map)
 
         # R: scatter impulses then convolve with g
@@ -668,7 +671,7 @@ def main():
     parser.add_argument('--data_path', type=str, default='datasets/fibre/', help='folder of input image (same as SR_model)')
 
     parser.add_argument('--image', type=str,
-                        default='Image_20251130053749926_crop_4.png',
+                        default='crop_00006_y336_x336.png',
                         help='image filename (same as SR_model)')
 
 
