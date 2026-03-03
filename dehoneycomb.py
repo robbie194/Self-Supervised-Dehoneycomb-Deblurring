@@ -183,7 +183,7 @@ def dehoneycomb_fft(img_gray: np.ndarray,
 def main() -> None:
     parser = argparse.ArgumentParser(description="Unsupervised single-image dehoneycomb via adaptive spectral masking.")
     parser.add_argument('--data_path', type=str, default='datasets/fibre/', help='path to blurry image')
-    parser.add_argument('--image', type=str, default='Image_20251130053749926_crop_1.png',
+    parser.add_argument('--image', type=str, default='crop_00006_y336_x336.png',
                         help='Path to honeycomb raw image (grayscale or RGB).')
     parser.add_argument('--outdir', type=str, default='results/fibre_dehoney', help='output directory')
     parser.add_argument('--rmin_frac', type=float, default=0.05, help='min radius fraction for ring search')
