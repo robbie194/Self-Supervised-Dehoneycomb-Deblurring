@@ -200,6 +200,34 @@ def point_sample_bilinear(img_1chw: torch.Tensor, pts_xy: torch.Tensor, H: int, 
                          padding_mode='border', align_corners=True)
     return samp[0, 0, :, 0]  # [M]
 
+
+def render_sparse_values_on_white(points_xy: torch.Tensor,
+                                  values: torch.Tensor,
+                                  shape_hw: Tuple[int, int],
+                                  radius: int = 2) -> np.ndarray:
+    """Render point values as a white-background 2D image."""
+    h, w = shape_hw
+    canvas = np.full((h, w), 255, dtype=np.uint8)
+    if points_xy.numel() == 0 or values.numel() == 0:
+        return canvas
+
+    pts = points_xy.detach().cpu().numpy()
+    vals = values.detach().cpu().numpy().astype(np.float32)
+    vmin, vmax = float(vals.min()), float(vals.max())
+    if vmax - vmin < 1e-8:
+        vals_n = np.zeros_like(vals, dtype=np.float32)
+    else:
+        vals_n = (vals - vmin) / (vmax - vmin)
+
+    # White background + darker dots for larger values.
+    pix_vals = (255.0 - vals_n * 255.0).clip(0, 255).astype(np.uint8)
+    for (x, y), pv in zip(pts, pix_vals):
+        xi = int(np.clip(np.round(x), 0, w - 1))
+        yi = int(np.clip(np.round(y), 0, h - 1))
+        cv2.circle(canvas, (xi, yi), radius, int(pv), -1, lineType=cv2.LINE_AA)
+    return canvas
+
+
 def build_core_mask_from_points(points_xy: torch.Tensor,
                                 g_1chw: torch.Tensor,
                                 shape_hw: tuple,
@@ -526,6 +554,8 @@ def do_patch(img_gray, sub_dir, patch_size, args, dtype, device):
 
     y_phi = torch_same_conv2d(y_t, phi_t)  # [1,1,H,W]
     c_obs = point_sample_bilinear(y_phi, pts_t, H, W).detach()  # [M] 不参与梯度, GT, for loss A
+    c_obs_map = render_sparse_values_on_white(pts_t, c_obs, (H, W), radius=2)
+    cv2.imwrite(os.path.join(outdir, "c_obs_map.png"), c_obs_map)
     mask_t = build_core_mask_from_points(pts_t, g_t, (H, W), thr=0.3).detach()  # for loss B
 
     for step in tqdm(range(args.num_iter)):
@@ -553,6 +583,8 @@ def do_patch(img_gray, sub_dir, patch_size, args, dtype, device):
 
         # S: convolve with phi then index at points
         c_pred = point_sample_bilinear(out_phi, pts_use, H, W)  # [M]
+        c_pred_map = render_sparse_values_on_white(pts_use, c_pred, (H, W), radius=2)
+        cv2.imwrite(os.path.join(outdir, "c_pred_map.png"), c_pred_map)
 
         # R: scatter impulses then convolve with g
         # imp = scatter_impulse(c_pred, pts_use, (H, W))  # [1,1,H,W]
