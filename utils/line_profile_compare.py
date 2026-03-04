@@ -138,7 +138,7 @@ def main() -> None:
     parser.add_argument(
         "--outdir",
         type=str,
-        default="/home/robbie/tyf_code/refocus/SelfDeblurUpdateGaussian/celldata/3/out",
+        default="/home/robbie/tyf_code/refocus/SelfDeblurUpdateGaussian/celldata/3/out_heng",
         help="Where to save profile outputs.",
     )
     parser.add_argument(
@@ -200,12 +200,22 @@ def main() -> None:
     ax.spines["left"].set_linewidth(1.2)
     ax.spines["bottom"].set_linewidth(1.2)
 
-    # Legend intentionally hidden per current figure style request.
+    leg = plt.legend(
+        loc="best",
+        fontsize=13,
+        frameon=True,
+        framealpha=0.92,
+        facecolor="white",
+        edgecolor="#d0d0d0",
+    )
     plt.tight_layout()
 
     fig_path = os.path.join(args.outdir, "line_profile_compare.png")
     fig_svg_path = os.path.join(args.outdir, "line_profile_compare.svg")
     plt.savefig(fig_path)
+    if leg is not None:
+        leg.remove()
+        plt.tight_layout()
     plt.savefig(fig_svg_path, format="svg")
     plt.close()
 
