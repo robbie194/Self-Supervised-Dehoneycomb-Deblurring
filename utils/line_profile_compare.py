@@ -181,18 +181,39 @@ def main() -> None:
     profiles = np.stack(profiles, axis=0)  # [N_img, N_pixel]
 
     x = np.arange(profiles.shape[1], dtype=np.int32)
-    plt.figure(figsize=(12, 6), dpi=120)
+    plt.figure(figsize=(12, 6), dpi=140)
+    ax = plt.gca()
+    ax.set_facecolor("#ffffff")
     for i, name in enumerate(names):
-        plt.plot(x, profiles[i], linewidth=1.4, label=name)
-    plt.xlabel("Position along line (pixel)")
-    plt.ylabel("Grayscale intensity")
-    plt.title(f"Line profile comparison  p0={p0}, p1={p1}")
-    plt.grid(alpha=0.25)
-    plt.legend(loc="best", fontsize=8)
+        plt.plot(x, profiles[i], linewidth=2.0, alpha=0.95, label=name)
+
+    # Clean visual style: no grid/title/axis texts, larger legend.
+    ax.grid(False)
+    ax.set_title("")
+    ax.set_xlabel("")
+    ax.set_ylabel("")
+    ax.tick_params(axis="both", which="both", length=0, labelsize=11)
+
+    # Keep only left/bottom spines for a cleaner look.
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    ax.spines["left"].set_linewidth(1.2)
+    ax.spines["bottom"].set_linewidth(1.2)
+
+    plt.legend(
+        loc="best",
+        fontsize=13,
+        frameon=True,
+        framealpha=0.92,
+        facecolor="white",
+        edgecolor="#d0d0d0",
+    )
     plt.tight_layout()
 
     fig_path = os.path.join(args.outdir, "line_profile_compare.png")
+    fig_svg_path = os.path.join(args.outdir, "line_profile_compare.svg")
     plt.savefig(fig_path)
+    plt.savefig(fig_svg_path, format="svg")
     plt.close()
 
     np.save(os.path.join(args.outdir, "line_profile_compare.npy"), profiles.astype(np.float32))

@@ -1,0 +1,10 @@
+p0=(97, 109)
+p1=(102, 312)
+num_images=5
+profile_length=204
+files=
+/home/robbie/tyf_code/refocus/SelfDeblurUpdateGaussian/celldata/3/fft.png
+/home/robbie/tyf_code/refocus/SelfDeblurUpdateGaussian/celldata/3/inter.png
+/home/robbie/tyf_code/refocus/SelfDeblurUpdateGaussian/celldata/3/ori.png
+/home/robbie/tyf_code/refocus/SelfDeblurUpdateGaussian/celldata/3/out_phi.png
+/home/robbie/tyf_code/refocus/SelfDeblurUpdateGaussian/celldata/3/x_31.png
