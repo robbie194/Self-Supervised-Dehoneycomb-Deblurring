@@ -185,7 +185,7 @@ def main() -> None:
     ax = plt.gca()
     ax.set_facecolor("#ffffff")
     for i, name in enumerate(names):
-        plt.plot(x, profiles[i], linewidth=2.0, alpha=0.95, label=name)
+        plt.plot(x, profiles[i], linewidth=3.0, alpha=0.95, label=name)
 
     # Clean visual style: no grid/title/axis texts, larger legend.
     ax.grid(False)
