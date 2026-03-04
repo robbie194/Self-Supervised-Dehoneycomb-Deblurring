@@ -138,7 +138,7 @@ def main() -> None:
     parser.add_argument(
         "--outdir",
         type=str,
-        default="/home/robbie/tyf_code/refocus/SelfDeblurUpdateGaussian/celldata/3",
+        default="/home/robbie/tyf_code/refocus/SelfDeblurUpdateGaussian/celldata/3/out",
         help="Where to save profile outputs.",
     )
     parser.add_argument(
@@ -192,7 +192,7 @@ def main() -> None:
     ax.set_title("")
     ax.set_xlabel("")
     ax.set_ylabel("")
-    ax.tick_params(axis="both", which="both", length=0, labelsize=11)
+    ax.tick_params(axis="both", which="both", length=0, labelsize=16)
 
     # Keep only left/bottom spines for a cleaner look.
     ax.spines["top"].set_visible(False)
@@ -200,14 +200,7 @@ def main() -> None:
     ax.spines["left"].set_linewidth(1.2)
     ax.spines["bottom"].set_linewidth(1.2)
 
-    plt.legend(
-        loc="best",
-        fontsize=13,
-        frameon=True,
-        framealpha=0.92,
-        facecolor="white",
-        edgecolor="#d0d0d0",
-    )
+    # Legend intentionally hidden per current figure style request.
     plt.tight_layout()
 
     fig_path = os.path.join(args.outdir, "line_profile_compare.png")
