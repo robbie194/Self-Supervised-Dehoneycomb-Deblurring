@@ -192,7 +192,7 @@ def main() -> None:
     ax.set_title("")
     ax.set_xlabel("")
     ax.set_ylabel("")
-    ax.tick_params(axis="both", which="both", length=0, labelsize=16)
+    ax.tick_params(axis="both", which="both", length=0, labelsize=20)
 
     # Keep only left/bottom spines for a cleaner look.
     ax.spines["top"].set_visible(False)
