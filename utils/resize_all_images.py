@@ -21,7 +21,9 @@ def ensure_dir(path: str) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Resize all images in a folder to a fixed size.")
+    parser = argparse.ArgumentParser(
+        description="Resize all images by specifying target long side (aspect ratio preserved)."
+    )
     parser.add_argument(
         "--input_dir",
         type=str,
@@ -35,10 +37,10 @@ def main() -> None:
         help="Folder to save resized images.",
     )
     parser.add_argument(
-        "--scale",
-        type=float,
-        required=True,
-        help="Uniform resize scale factor, e.g. 0.5 or 1.2 (keeps aspect ratio).",
+        "--long_side",
+        type=int,
+        default=400,
+        help="Target long side length. Short side is computed by aspect ratio.",
     )
     parser.add_argument(
         "--interp",
@@ -48,8 +50,8 @@ def main() -> None:
         help="Interpolation method.",
     )
     args = parser.parse_args()
-    if args.scale <= 0:
-        raise ValueError("--scale must be > 0")
+    if args.long_side <= 0:
+        raise ValueError("--long_side must be > 0")
 
     interp_map = {
         "area": cv2.INTER_AREA,
@@ -72,8 +74,13 @@ def main() -> None:
             print(f"[WARN] Skip unreadable file: {p}")
             continue
         h, w = img.shape[:2]
-        new_w = max(1, int(round(w * args.scale)))
-        new_h = max(1, int(round(h * args.scale)))
+        cur_long = max(h, w)
+        if cur_long <= 0:
+            print(f"[WARN] Skip invalid size image: {p}")
+            continue
+        scale = float(args.long_side) / float(cur_long)
+        new_w = max(1, int(round(w * scale)))
+        new_h = max(1, int(round(h * scale)))
         resized = cv2.resize(img, (new_w, new_h), interpolation=interp)
         out_path = os.path.join(args.output_dir, os.path.basename(p))
         ok = cv2.imwrite(out_path, resized)
