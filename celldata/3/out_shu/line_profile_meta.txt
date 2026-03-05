@@ -1,7 +1,7 @@
-p0=(94, 109)
-p1=(99, 317)
+p0=(97, 110)
+p1=(107, 319)
 num_images=5
-profile_length=209
+profile_length=210
 files=
 /home/robbie/tyf_code/refocus/SelfDeblurUpdateGaussian/celldata/3/fft.png
 /home/robbie/tyf_code/refocus/SelfDeblurUpdateGaussian/celldata/3/inter.png
