@@ -220,18 +220,26 @@ def stitch_from_results(
 
 
 if __name__ == "__main__":
-    root = "./results/fibre_joint"
+    root = "./results/fibre_joint_good_tissue"
 
-    # 1) 拼接重建结果 x_31.png
+    # # 1) 拼接重建结果 x_31.png
+    # stitch_from_results(
+    #     root_dir=root,
+    #     target_filename="x_31.png",
+    #     output_path=os.path.join(root, "stitched_x_31.png"),
+    # )
+    #
+    # # 2) 拼接过程图 y_fit.png
+    # stitch_from_results(
+    #     root_dir=root,
+    #     target_filename="y_fit.png",
+    #     output_path=os.path.join(root, "stitched_y_fit.png"),
+    # )
+
+
+    # 3) 拼接过程图 y_fit.png
     stitch_from_results(
         root_dir=root,
-        target_filename="x_31.png",
-        output_path=os.path.join(root, "stitched_x_31.png"),
-    )
-
-    # 2) 拼接过程图 y_fit.png
-    stitch_from_results(
-        root_dir=root,
-        target_filename="y_fit.png",
-        output_path=os.path.join(root, "stitched_y_fit.png"),
+        target_filename="out_phi.png",
+        output_path=os.path.join(root, "stitched_y_phi.png"),
     )
