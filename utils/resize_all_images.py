@@ -45,7 +45,7 @@ def main() -> None:
     parser.add_argument(
         "--interp",
         type=str,
-        default="area",
+        default="cubic",
         choices=["area", "linear", "cubic", "nearest", "lanczos"],
         help="Interpolation method.",
     )

@@ -1,11 +1,10 @@
-import numpy as np
-import cv2
-from scipy.ndimage import laplace, sobel
+import argparse
+import os
+from typing import Dict, List
 
-import torch
-import piq
 import cv2
-from torchvision import transforms
+import numpy as np
+from scipy.ndimage import laplace, sobel
 
 """
 都是越大越好
@@ -63,7 +62,7 @@ def fft_high_freq_energy(gray):
 
 
 
-def run_all(test_img):
+def run_all(test_img) -> Dict[str, float]:
 
     # 转换为浮点类型
     test_img = test_img.astype(np.float32) / 255.0
@@ -75,41 +74,88 @@ def run_all(test_img):
     # snr_value = snr_method(test_img)
     edge_energy = fft_high_freq_energy(test_img)
 
-    print(f"Brenner Gradient: {brenner_value:.2f}")
-    print(f"Tenegrad Gradient: {tenegrad_value:.2f}")
-    print(f"Laplace Gradient: {laplace_value:.2f}")
-    print(f"Variance: {variance_value:.2f}")
-    # print(f"SNR: {snr_value:.2f} dB")
-    print(f"fft_high: {edge_energy:.2f} ")
-    print(f"=============")
+    return {
+        "brenner": float(brenner_value),
+        "tenegrad": float(tenegrad_value),
+        "laplace": float(laplace_value),
+        "variance": float(variance_value),
+        "fft_high": float(edge_energy),
+    }
+
+
+def list_images(folder: str) -> List[str]:
+    exts = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff")
+    return [
+        os.path.join(folder, f)
+        for f in sorted(os.listdir(folder))
+        if f.lower().endswith(exts)
+    ]
+
+
+def write_txt(out_txt: str, rows: List[Dict[str, float]]) -> None:
+    with open(out_txt, "w", encoding="utf-8") as f:
+        f.write("image\tbrenner\ttenegrad\tlaplace\tvariance\tfft_high\n")
+        for r in rows:
+            f.write(
+                f"{r['image']}\t"
+                f"{r['brenner']:.6f}\t"
+                f"{r['tenegrad']:.6f}\t"
+                f"{r['laplace']:.6f}\t"
+                f"{r['variance']:.6f}\t"
+                f"{r['fft_high']:.6f}\n"
+            )
 
 # 示例用法
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="No-GT sharpness metrics for all images in a folder.")
+    parser.add_argument(
+        "--input_dir",
+        type=str,
+        required=True,
+        help="Folder containing images to evaluate.",
+    )
+    parser.add_argument(
+        "--out_txt",
+        type=str,
+        default="nogt_metrics.txt",
+        help="Output txt path.",
+    )
+    parser.add_argument(
+        "--sort_by",
+        type=str,
+        default="",
+        choices=["", "brenner", "tenegrad", "laplace", "variance", "fft_high"],
+        help="Optional metric name to sort descending.",
+    )
+    args = parser.parse_args()
 
-    # test_img = cv2.imread("../results/resolution_plate/2025-04-23_08-15-13_ori.png", cv2.IMREAD_GRAYSCALE)
-    # run_all(test_img)
-    # test_img = cv2.imread("../results/resolution_plate/x_2025-04-23_08-15-13_25_0.png", cv2.IMREAD_GRAYSCALE)
-    # run_all(test_img)
-    # test_img = cv2.imread("../results/resolution_plate/x_2025-04-23_08-15-13_25_2.png", cv2.IMREAD_GRAYSCALE)
-    # run_all(test_img)
+    if not os.path.isdir(args.input_dir):
+        raise FileNotFoundError(f"input_dir not found: {args.input_dir}")
 
+    paths = list_images(args.input_dir)
+    if not paths:
+        raise FileNotFoundError(f"No image files in: {args.input_dir}")
 
-    # test_img = cv2.imread("plate/plate_ori.png", cv2.IMREAD_GRAYSCALE)
-    # run_all(test_img)
-    # test_img = cv2.imread("plate/plate_map.jpg", cv2.IMREAD_GRAYSCALE)
-    # run_all(test_img)
-    # test_img = cv2.imread("plate/plate_self.png", cv2.IMREAD_GRAYSCALE)
-    # run_all(test_img)
-    # test_img = cv2.imread("plate/plate_ours.png", cv2.IMREAD_GRAYSCALE)
-    # run_all(test_img)
+    rows = []
+    for p in paths:
+        img = cv2.imread(p, cv2.IMREAD_GRAYSCALE)
+        if img is None:
+            print(f"[WARN] Skip unreadable: {p}")
+            continue
+        m = run_all(img)
+        m["image"] = os.path.basename(p)
+        rows.append(m)
+        print(
+            f"{m['image']} | "
+            f"Brenner={m['brenner']:.2f}, "
+            f"Tenegrad={m['tenegrad']:.4f}, "
+            f"Laplace={m['laplace']:.2f}, "
+            f"Var={m['variance']:.6f}, "
+            f"FFT={m['fft_high']:.2f}"
+        )
 
-    test_img = cv2.imread("pumpkin/pumpkin_ori.png", cv2.IMREAD_GRAYSCALE)
-    run_all(test_img)
-    test_img = cv2.imread("pumpkin/pumpkin_map.jpg", cv2.IMREAD_GRAYSCALE)
-    run_all(test_img)
-    test_img = cv2.imread("pumpkin/pumpkin_self.png", cv2.IMREAD_GRAYSCALE)
-    run_all(test_img)
-    test_img = cv2.imread("pumpkin/pumpkin_ours.png", cv2.IMREAD_GRAYSCALE)
-    run_all(test_img)
-    test_img = cv2.imread("pumpkin/x_2025-04-23_08-08-00_21_4.png", cv2.IMREAD_GRAYSCALE)
-    run_all(test_img)
+    if args.sort_by:
+        rows = sorted(rows, key=lambda x: x[args.sort_by], reverse=True)
+
+    write_txt(args.out_txt, rows)
+    print(f"Saved metrics to: {args.out_txt}")
