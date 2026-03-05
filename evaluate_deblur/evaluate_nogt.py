@@ -111,7 +111,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--input_dir",
         type=str,
-        required=True,
+        default="/home/robbie/tyf_code/refocus/SelfDeblurUpdateGaussian/celldata/4_resized",
         help="Folder containing images to evaluate.",
     )
     parser.add_argument(
