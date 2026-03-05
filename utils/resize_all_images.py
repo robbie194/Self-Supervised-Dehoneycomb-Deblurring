@@ -34,8 +34,12 @@ def main() -> None:
         default="/home/robbie/tyf_code/refocus/SelfDeblurUpdateGaussian/celldata/4_resized",
         help="Folder to save resized images.",
     )
-    parser.add_argument("--width", type=int, required=True, help="Target width.")
-    parser.add_argument("--height", type=int, required=True, help="Target height.")
+    parser.add_argument(
+        "--scale",
+        type=float,
+        required=True,
+        help="Uniform resize scale factor, e.g. 0.5 or 1.2 (keeps aspect ratio).",
+    )
     parser.add_argument(
         "--interp",
         type=str,
@@ -44,6 +48,8 @@ def main() -> None:
         help="Interpolation method.",
     )
     args = parser.parse_args()
+    if args.scale <= 0:
+        raise ValueError("--scale must be > 0")
 
     interp_map = {
         "area": cv2.INTER_AREA,
@@ -65,7 +71,10 @@ def main() -> None:
         if img is None:
             print(f"[WARN] Skip unreadable file: {p}")
             continue
-        resized = cv2.resize(img, (args.width, args.height), interpolation=interp)
+        h, w = img.shape[:2]
+        new_w = max(1, int(round(w * args.scale)))
+        new_h = max(1, int(round(h * args.scale)))
+        resized = cv2.resize(img, (new_w, new_h), interpolation=interp)
         out_path = os.path.join(args.output_dir, os.path.basename(p))
         ok = cv2.imwrite(out_path, resized)
         if ok:
