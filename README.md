@@ -1,4 +1,4 @@
-# SelfDeblurUpdateGaussian
+# Self-Supervised Dehoneycomb and Deblurring for Fiber Bundle Imaging
 
 Uncalibrated fiber image recovery: **simultaneous deblurring + de‑honeycomb** from a single input, without external calibration targets.  
 The core model uses a physical S/R forward model on the fiber lattice plus a DIP‑style image prior, optimized end‑to‑end.
@@ -64,4 +64,5 @@ Optimization is zero‑shot: DIP image prior + kernel parameters are optimized d
 - Large datasets/results are present in this repo; consider `.gitignore` if you want a lightweight fork.
 
 ## Citation / Reference
+Paper title: **Self-Supervised Dehoneycomb and Deblurring for Fiber Bundle Imaging**.  
 This codebase builds on the SelfDeblur (Deep Image Prior for blind deconvolution) idea and extends it with a fiber S/R forward model for uncalibrated recovery.

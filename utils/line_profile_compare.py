@@ -138,7 +138,7 @@ def main() -> None:
     parser.add_argument(
         "--outdir",
         type=str,
-        default="/home/robbie/tyf_code/refocus/SelfDeblurUpdateGaussian/celldata/3/out_heng",
+        default="/home/robbie/tyf_code/refocus/SelfDeblurUpdateGaussian/celldata/3/out_shu",
         help="Where to save profile outputs.",
     )
     parser.add_argument(
